@@ -72,7 +72,7 @@ export function timeframeLabel(sec: number): string {
 export function strategyLabel(strategy: string): string {
   switch (strategy) {
     case 'ema_crossover':
-      return 'EMA 9/21 Trend';
+      return 'EMA 12/26 Trend';
     case 'rsi_reversion':
       return 'RSI(14) Mean Reversion';
     case 'donchian_breakout':

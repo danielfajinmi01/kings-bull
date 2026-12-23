@@ -112,6 +112,9 @@ export function BotCard({ bot, busy, onAction }: Props) {
               </div>
               <div className="row-between mono" style={{ fontSize: '0.71rem' }}>
                 <span className="neg">Stop-Loss {formatPrice(stopPrice)}</span>
+                {bot.trailing_stop_pct > 0 && (
+                  <span className="muted">Trail {(bot.trailing_stop_pct * 100).toFixed(1)}%</span>
+                )}
                 <span className="pos">Target {formatPrice(tpPrice)}</span>
               </div>
             </>

@@ -57,6 +57,7 @@ export function App() {
   const [selectedBotId, setSelectedBotId] = useState<string>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [showSupabase, setShowSupabase] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
@@ -70,7 +71,7 @@ export function App() {
   }, []);
 
   const refresh = useCallback(
-    async (triggerTick = false) => {
+    async (triggerTick = false): Promise<boolean> => {
       try {
         if (triggerTick && client.mode === 'local') {
           setRefreshing(true);
@@ -88,6 +89,7 @@ export function App() {
           trades: data.trades,
           snapshots: data.snapshots,
         });
+        return true;
       } catch (err) {
         setState((prev) => ({
           ...prev,
@@ -95,15 +97,30 @@ export function App() {
           connected: false,
           error: err instanceof Error ? err.message : 'Unable to reach paper bot engine',
         }));
+        return false;
       } finally {
         setRefreshing(false);
+        setInitialLoading(false);
       }
     },
     [client]
   );
 
   useEffect(() => {
-    void refresh();
+    let cancelled = false;
+    let retryTimer: number | undefined;
+    setInitialLoading(true);
+
+    const bootFetch = async (attempt = 0) => {
+      const ok = await refresh();
+      if (!ok && !cancelled && attempt < 2) {
+        retryTimer = window.setTimeout(() => {
+          void bootFetch(attempt + 1);
+        }, 2000);
+      }
+    };
+
+    void bootFetch();
     const unsub = client.subscribeRealtime(() => {
       void refresh();
     });
@@ -113,6 +130,8 @@ export function App() {
     }, pollMs);
 
     return () => {
+      cancelled = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
       unsub();
       window.clearInterval(interval);
     };
@@ -186,8 +205,16 @@ export function App() {
     notify('Switched to Local Engine mode.');
   };
 
-  const statusClass = !state.connected ? 'offline' : engineLive ? 'live' : 'stale';
-  const statusLabel = !state.connected
+  const statusClass = initialLoading
+    ? 'stale'
+    : !state.connected
+    ? 'offline'
+    : engineLive
+    ? 'live'
+    : 'stale';
+  const statusLabel = initialLoading
+    ? 'Connecting...'
+    : !state.connected
     ? 'Disconnected'
     : engineLive
     ? 'Bot Engine Live'

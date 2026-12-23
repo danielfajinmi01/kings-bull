@@ -234,6 +234,161 @@ class BotEngineTests(unittest.TestCase):
             self.assertEqual(fake_err.upserts, [])
             store.close()
 
+    def test_trailing_stop_only_activates_above_breakeven_and_locks_profit(self):
+        bot = BotState(
+            id="trail-test",
+            name="Trail Test",
+            strategy="ema_crossover",
+            product="BTC-USD",
+            timeframe_sec=3600,
+            starting_capital=D("10000"),
+            allocation_pct=D("0.25"),
+            fee_rate=D("0.0025"),
+            slippage_rate=D("0.0005"),
+            stop_loss_pct=D("0.04"),
+            take_profit_pct=D("0.15"),
+            trailing_stop_pct=D("0.02"),
+            cooldown_sec=3600,
+        )
+        candles = make_candles([100 + i * 2 for i in range(30)])
+        t0 = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+        bot, buy_trade = step_bot(bot, make_tick("BTC-USD", "160", spread="0.2"), candles, now=t0)
+        self.assertIsNotNone(buy_trade)
+        entry = bot.avg_entry_price
+
+        # A small +1.0% uptick must NOT activate the 2% trailing stop (which would lock in a loss!)
+        t1 = t0 + timedelta(seconds=30)
+        bot, no_sell = step_bot(
+            bot, make_tick("BTC-USD", str((entry * D("1.01")).quantize(D("0.01"))), spread="0.2"), candles, now=t1
+        )
+        self.assertIsNone(no_sell)
+        t2 = t1 + timedelta(seconds=30)
+        bot, still_holding = step_bot(
+            bot, make_tick("BTC-USD", str((entry * D("0.985")).quantize(D("0.01"))), spread="0.2"), candles, now=t2
+        )
+        self.assertIsNone(still_holding)
+        self.assertGreater(bot.base_qty, D("0"))
+
+        # Rally +4.0% (well past 2% trail + 0.6% round-trip cost + 0.4% buffer = +3.0%)
+        t3 = t2 + timedelta(seconds=30)
+        peak_price = (entry * D("1.04")).quantize(D("0.01"))
+        bot, _ = step_bot(bot, make_tick("BTC-USD", str(peak_price), spread="0.2"), candles, now=t3)
+        self.assertGreater(bot.base_qty, D("0"))
+
+        # Pullback 2.2% from peak -> trailing stop triggers and MUST realize net profit
+        t4 = t3 + timedelta(seconds=30)
+        pullback = (peak_price * D("0.978")).quantize(D("0.01"))
+        bot, sell_trade = step_bot(bot, make_tick("BTC-USD", str(pullback), spread="0.2"), candles, now=t4)
+        self.assertIsNotNone(sell_trade)
+        self.assertIn("Trailing profit stop", sell_trade.reason)
+        self.assertGreater(sell_trade.realized_pnl, D("0"))
+        self.assertEqual(bot.wins, 1)
+
+        # Immediate next poll (10s later on same candle) MUST be blocked by post-exit cooldown
+        t5 = t4 + timedelta(seconds=10)
+        bot, blocked = step_bot(bot, make_tick("BTC-USD", str(pullback), spread="0.2"), candles, now=t5)
+        self.assertIsNone(blocked)
+        self.assertEqual(bot.last_signal, "COOLDOWN")
+
+    def test_take_profit_prevents_immediate_same_candle_reentry(self):
+        bot = BotState(
+            id="tp-cd-test",
+            name="TP Cooldown",
+            strategy="ema_crossover",
+            product="ETH-USD",
+            timeframe_sec=900,
+            starting_capital=D("10000"),
+            allocation_pct=D("0.25"),
+            fee_rate=D("0.0025"),
+            slippage_rate=D("0.0005"),
+            stop_loss_pct=D("0.03"),
+            take_profit_pct=D("0.04"),
+            cooldown_sec=900,
+        )
+        candles = make_candles([1000 + i * 5 for i in range(30)])
+        t0 = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+        bot, buy_trade = step_bot(bot, make_tick("ETH-USD", "1150", spread="0.5"), candles, now=t0)
+        self.assertIsNotNone(buy_trade)
+
+        t1 = t0 + timedelta(minutes=2)
+        bot, sell_trade = step_bot(bot, make_tick("ETH-USD", "1210", spread="0.5"), candles, now=t1)
+        self.assertIsNotNone(sell_trade)
+        self.assertIn("Take-profit", sell_trade.reason)
+
+        # 10s later on the same candle: must NOT re-enter immediately
+        t2 = t1 + timedelta(seconds=10)
+        bot, reentry = step_bot(bot, make_tick("ETH-USD", "1210", spread="0.5"), candles, now=t2)
+        self.assertIsNone(reentry)
+        self.assertEqual(bot.last_signal, "COOLDOWN")
+
+    def test_strategies_filter_chop_falling_knives_and_wick_fakeouts(self):
+        # 1. EMA crossover ignores tiny +0.06% sideways noise
+        chop = make_candles([100] * 25 + [100.05, 100.08, 100.10, 100.12, 100.14])
+        sig_ema = evaluate_strategy("ema_crossover", chop, has_position=False, live_price=D("100.14"))
+        self.assertEqual(sig_ema.action, "HOLD")
+
+        # 2. RSI reversion refuses to buy a falling knife even when RSI < 25
+        falling = make_candles([100 - i * 3 for i in range(25)])
+        sig_rsi = evaluate_strategy("rsi_reversion", falling, has_position=False, live_price=D("28"))
+        self.assertEqual(sig_rsi.action, "HOLD")
+
+        # 3. Donchian breakout ignores intrabar live_price wick poke when closed candle didn't break out
+        flat = make_candles([50] * 25)
+        sig_don = evaluate_strategy("donchian_breakout", flat, has_position=False, live_price=D("51"))
+        self.assertEqual(sig_don.action, "HOLD")
+
+    def test_legacy_default_bots_auto_upgrade_preserving_state(self):
+        from bot.engine import upgrade_legacy_default_bot
+
+        legacy_btc = BotState(
+            id="btc-ema-trend",
+            name="BTC Trend Rider",
+            strategy="ema_crossover",
+            product="BTC-USD",
+            timeframe_sec=300,
+            cooldown_sec=900,
+            cash=D("7431.46"),
+            base_qty=D("0.052834"),
+            avg_entry_price=D("47200.41"),
+            losses=3,
+        )
+        changed = upgrade_legacy_default_bot(legacy_btc)
+        self.assertTrue(changed)
+        self.assertEqual(legacy_btc.timeframe_sec, 3600)
+        self.assertEqual(legacy_btc.cooldown_sec, 3600)
+        self.assertEqual(legacy_btc.cash, D("7431.46"))
+        self.assertEqual(legacy_btc.base_qty, D("0.052834"))
+        self.assertEqual(legacy_btc.losses, 3)
+
+        # Custom user bot on 5m must NOT be touched
+        custom_5m = BotState(
+            id="my-custom-scalper",
+            name="Custom",
+            strategy="ema_crossover",
+            product="BTC-USD",
+            timeframe_sec=300,
+            cooldown_sec=900,
+        )
+        self.assertFalse(upgrade_legacy_default_bot(custom_5m))
+        self.assertEqual(custom_5m.timeframe_sec, 300)
+
+    def test_backtest_compare_strategies_runs_cleanly(self):
+        from bot.backtest import compare_strategies, format_report
+
+        # Synthetic 100-bar series: base, steady rally, dip, and recovery
+        closes = (
+            [100 + (i % 3) * 0.2 for i in range(40)]
+            + [101 + i * 1.2 for i in range(30)]
+            + [136 - i * 0.8 for i in range(15)]
+            + [124 + i * 1.0 for i in range(15)]
+        )
+        candles = make_candles(closes)
+        results = compare_strategies("BTC-USD", candles, granularity=3600)
+        self.assertEqual(len(results), 4)
+        report = format_report(results, "BTC-USD", 3600)
+        self.assertIn("BTC Trend Rider", report)
+        self.assertIn("BTC Buy & Hold", report)
+
 
 if __name__ == "__main__":
     unittest.main()

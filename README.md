@@ -66,10 +66,14 @@ Open `http://localhost:5173`.
 
 ---
 
-## 4. Tests
+## 4. Tests & Backtesting
 
 ```bash
+# Run all unit tests
 python3 -m unittest -v test_paper.py bot/test_bot.py
+
+# Compare strategies on live Coinbase historical candles (or offline with --candles-json)
+python3 -m bot.backtest --product BTC-USD --granularity 3600
 ```
 
 ---

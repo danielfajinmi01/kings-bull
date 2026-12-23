@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from .engine import BotState, TradeFill, default_bots
+from .engine import BotState, TradeFill, default_bots, upgrade_legacy_default_bot
 from .market import Tick, build_ssl_context
 
 
@@ -280,15 +280,24 @@ class PaperStore:
         if self.supabase.enabled:
             remote = self.supabase.fetch_bots()
             if remote:
+                upgraded: List[BotState] = []
                 with self._lock:
                     self._conn.execute("DELETE FROM bots")
                     for b in remote:
+                        if upgrade_legacy_default_bot(b):
+                            upgraded.append(b)
                         rec = b.to_record()
                         self._conn.execute(
                             "INSERT INTO bots (id, payload, updated_at) VALUES (?, ?, ?)",
                             (b.id, json.dumps(rec), b.updated_at),
                         )
                     self._conn.commit()
+                for b in upgraded:
+                    self.supabase.upsert_bot(b)
+                    print(
+                        f"[storage] Upgraded legacy 5m bot '{b.id}' -> {b.timeframe_sec}s timeframe",
+                        flush=True,
+                    )
                 return self.list_bots()
             if remote is None:
                 # Transient network failure: never overwrite remote Supabase state with defaults
@@ -297,8 +306,10 @@ class PaperStore:
         bots = self.list_bots()
         if bots:
             for b in bots:
+                if upgrade_legacy_default_bot(b):
+                    self._save_bot_local(b)
                 self.supabase.upsert_bot(b)
-            return bots
+            return self.list_bots()
         seeded = default_bots()
         for b in seeded:
             self.save_bot(b)

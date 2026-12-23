@@ -39,7 +39,7 @@ def _validate_bot_payload(payload: Dict[str, Any]) -> BotState:
     if product not in SUPPORTED_PRODUCTS:
         raise ValueError(f"Unsupported product '{product}'. Allowed: {', '.join(SUPPORTED_PRODUCTS)}")
 
-    timeframe_sec = int(payload.get("timeframe_sec", 300))
+    timeframe_sec = int(payload.get("timeframe_sec", 900))
     if timeframe_sec not in ALLOWED_GRANULARITIES:
         raise ValueError(f"Unsupported timeframe {timeframe_sec}. Allowed: {ALLOWED_GRANULARITIES}")
 
@@ -53,11 +53,11 @@ def _validate_bot_payload(payload: Dict[str, Any]) -> BotState:
 
     fee_rate = D(str(payload.get("fee_rate", "0.0025")))
     slippage_rate = D(str(payload.get("slippage_rate", "0.0005")))
-    stop_loss_pct = D(str(payload.get("stop_loss_pct", "0.02")))
-    take_profit_pct = D(str(payload.get("take_profit_pct", "0.04")))
-    trailing_stop_pct = D(str(payload.get("trailing_stop_pct", "0")))
+    stop_loss_pct = D(str(payload.get("stop_loss_pct", "0.03")))
+    take_profit_pct = D(str(payload.get("take_profit_pct", "0.06")))
+    trailing_stop_pct = D(str(payload.get("trailing_stop_pct", "0.02")))
     max_daily_loss_pct = D(str(payload.get("max_daily_loss_pct", "0.05")))
-    cooldown_sec = max(0, int(payload.get("cooldown_sec", 900)))
+    cooldown_sec = max(0, int(payload.get("cooldown_sec", 1800)))
 
     for label, val in [
         ("fee_rate", fee_rate),
@@ -197,7 +197,7 @@ class BotRunner:
                     if key not in candle_cache:
                         try:
                             candle_cache[key] = self.feed.fetch_closed_candles(
-                                bot.product, granularity=bot.timeframe_sec, limit=80
+                                bot.product, granularity=bot.timeframe_sec, limit=120
                             )
                         except Exception as exc:
                             errors.append(f"{bot.product} candles: {exc}")

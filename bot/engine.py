@@ -304,7 +304,12 @@ def _execute_buy(
 
 
 def _execute_sell(
-    bot: BotState, tick: Tick, reason: str, now: datetime, set_cooldown: bool = False
+    bot: BotState,
+    tick: Tick,
+    reason: str,
+    now: datetime,
+    set_cooldown: bool = False,
+    cooldown_override_sec: Optional[int] = None,
 ) -> Optional[TradeFill]:
     if bot.base_qty <= 0:
         return None
@@ -332,8 +337,13 @@ def _execute_sell(
     else:
         bot.losses += 1
 
-    if set_cooldown and bot.cooldown_sec > 0:
-        bot.cooldown_until = (now + timedelta(seconds=bot.cooldown_sec)).isoformat()
+    cd_sec = (
+        cooldown_override_sec
+        if cooldown_override_sec is not None
+        else (bot.cooldown_sec if set_cooldown else 0)
+    )
+    if cd_sec > 0:
+        bot.cooldown_until = (now + timedelta(seconds=cd_sec)).isoformat()
 
     bot.last_signal = "SELL"
     bot.last_reason = reason
@@ -408,6 +418,10 @@ def step_bot(
             bot.updated_at = ts.isoformat()
             return bot, trade
 
+    # Cooldown applied after non-stop exits (at least 1 full candle) to prevent immediate
+    # same-candle re-entry on the next 10s poll cycle.
+    post_exit_cooldown = max(int(bot.timeframe_sec), 60)
+
     # 2. Tick-level position protection (Stop-Loss / Take-Profit / Trailing Stop)
     if bot.base_qty > 0 and not is_benchmark:
         if tick.bid > bot.highest_since_entry:
@@ -421,7 +435,10 @@ def step_bot(
                 f"Stop-loss hit: bid {tick.bid.quantize(D('0.01'))} "
                 f"<= {stop_price.quantize(D('0.01'))} (-{(bot.stop_loss_pct * D(100)).quantize(D('0.1'))}%)"
             )
-            trade = _execute_sell(bot, tick, reason, ts, set_cooldown=True)
+            sl_cd = max(bot.cooldown_sec, post_exit_cooldown) if bot.cooldown_sec > 0 else 0
+            trade = _execute_sell(
+                bot, tick, reason, ts, set_cooldown=True, cooldown_override_sec=sl_cd
+            )
             _revalue(bot, tick)
             bot.updated_at = ts.isoformat()
             return bot, trade
@@ -431,22 +448,30 @@ def step_bot(
                 f"Take-profit hit: bid {tick.bid.quantize(D('0.01'))} "
                 f">= {tp_price.quantize(D('0.01'))} (+{(bot.take_profit_pct * D(100)).quantize(D('0.1'))}%)"
             )
-            trade = _execute_sell(bot, tick, reason, ts, set_cooldown=False)
+            trade = _execute_sell(
+                bot, tick, reason, ts, cooldown_override_sec=post_exit_cooldown
+            )
             _revalue(bot, tick)
             bot.updated_at = ts.isoformat()
             return bot, trade
 
         if bot.trailing_stop_pct > 0:
-            # Activate trailing stop only once position is comfortably past round-trip fees
-            activation = bot.avg_entry_price * (D(1) + bot.fee_rate * D(2) + D("0.003"))
+            # Activate trailing stop only once the resulting trail floor clears round-trip
+            # fees & slippage so a trailing stop locks in net profit rather than a loss.
+            round_trip_cost = (bot.fee_rate + bot.slippage_rate) * D(2)
+            activation = bot.avg_entry_price * (
+                D(1) + bot.trailing_stop_pct + round_trip_cost + D("0.004")
+            )
             if bot.highest_since_entry >= activation:
                 trail_floor = bot.highest_since_entry * (D(1) - bot.trailing_stop_pct)
                 if tick.bid <= trail_floor:
                     reason = (
-                        f"Trailing stop hit: bid {tick.bid.quantize(D('0.01'))} "
+                        f"Trailing profit stop hit: bid {tick.bid.quantize(D('0.01'))} "
                         f"<= {trail_floor.quantize(D('0.01'))} from peak {bot.highest_since_entry.quantize(D('0.01'))}"
                     )
-                    trade = _execute_sell(bot, tick, reason, ts, set_cooldown=False)
+                    trade = _execute_sell(
+                        bot, tick, reason, ts, cooldown_override_sec=post_exit_cooldown
+                    )
                     _revalue(bot, tick)
                     bot.updated_at = ts.isoformat()
                     return bot, trade
@@ -464,12 +489,16 @@ def step_bot(
         if cd and ts < cd:
             rem = int((cd - ts).total_seconds())
             bot.last_signal = "COOLDOWN"
-            bot.last_reason = f"Cooldown active ({rem}s remaining) after stop-loss; skipped BUY"
+            bot.last_reason = (
+                f"Cooldown active ({rem}s remaining) after recent exit; waiting for fresh candle"
+            )
         else:
             bot.cooldown_until = None
             trade = _execute_buy(bot, tick, sig.reason, ts)
     elif sig.action == "SELL" and bot.base_qty > 0:
-        trade = _execute_sell(bot, tick, sig.reason, ts, set_cooldown=False)
+        trade = _execute_sell(
+            bot, tick, sig.reason, ts, cooldown_override_sec=post_exit_cooldown
+        )
     else:
         bot.last_signal = sig.action
         bot.last_reason = sig.reason
@@ -480,7 +509,7 @@ def step_bot(
 
 
 def default_bots() -> List[BotState]:
-    """Four side-by-side paper bots for comparing active strategies against Buy & Hold."""
+    """Four side-by-side paper bots tuned for 15m/1h swing timeframes above fee drag."""
     today = _utc_now().strftime("%Y-%m-%d")
     return [
         BotState(
@@ -488,16 +517,16 @@ def default_bots() -> List[BotState]:
             name="BTC Trend Rider",
             strategy="ema_crossover",
             product="BTC-USD",
-            timeframe_sec=300,
+            timeframe_sec=3600,
             starting_capital=D("10000"),
             allocation_pct=D("0.25"),
             fee_rate=D("0.0025"),
             slippage_rate=D("0.0005"),
-            stop_loss_pct=D("0.02"),
-            take_profit_pct=D("0.04"),
-            trailing_stop_pct=D("0.015"),
+            stop_loss_pct=D("0.035"),
+            take_profit_pct=D("0.09"),
+            trailing_stop_pct=D("0.025"),
             max_daily_loss_pct=D("0.05"),
-            cooldown_sec=900,
+            cooldown_sec=3600,
             day_start_utc=today,
         ),
         BotState(
@@ -505,16 +534,16 @@ def default_bots() -> List[BotState]:
             name="ETH RSI Sniper",
             strategy="rsi_reversion",
             product="ETH-USD",
-            timeframe_sec=300,
+            timeframe_sec=900,
             starting_capital=D("10000"),
             allocation_pct=D("0.25"),
             fee_rate=D("0.0025"),
             slippage_rate=D("0.0005"),
-            stop_loss_pct=D("0.025"),
-            take_profit_pct=D("0.035"),
-            trailing_stop_pct=D("0.0"),
+            stop_loss_pct=D("0.03"),
+            take_profit_pct=D("0.05"),
+            trailing_stop_pct=D("0.015"),
             max_daily_loss_pct=D("0.05"),
-            cooldown_sec=900,
+            cooldown_sec=1800,
             day_start_utc=today,
         ),
         BotState(
@@ -522,16 +551,16 @@ def default_bots() -> List[BotState]:
             name="SOL Breakout Hunter",
             strategy="donchian_breakout",
             product="SOL-USD",
-            timeframe_sec=300,
+            timeframe_sec=3600,
             starting_capital=D("10000"),
             allocation_pct=D("0.25"),
             fee_rate=D("0.0025"),
             slippage_rate=D("0.0005"),
-            stop_loss_pct=D("0.025"),
-            take_profit_pct=D("0.06"),
-            trailing_stop_pct=D("0.02"),
+            stop_loss_pct=D("0.04"),
+            take_profit_pct=D("0.12"),
+            trailing_stop_pct=D("0.03"),
             max_daily_loss_pct=D("0.05"),
-            cooldown_sec=900,
+            cooldown_sec=3600,
             day_start_utc=today,
         ),
         BotState(
@@ -552,3 +581,30 @@ def default_bots() -> List[BotState]:
             day_start_utc=today,
         ),
     ]
+
+
+_UPGRADABLE_PRESETS = {
+    b.id: b
+    for b in default_bots()
+    if b.id in ("btc-ema-trend", "eth-rsi-reversion", "sol-donchian-breakout")
+}
+
+
+def upgrade_legacy_default_bot(bot: BotState) -> bool:
+    """Non-destructively upgrade legacy 5m built-in active bots to 15m/1h swing presets.
+
+    Preserves cash, open positions, P&L, and trade history; only updates strategy
+    timeframe and risk parameters when the bot is still on the original 5m/900s defaults.
+    """
+    preset = _UPGRADABLE_PRESETS.get(bot.id)
+    if not preset:
+        return False
+    if bot.timeframe_sec == 300 and bot.cooldown_sec == 900:
+        bot.timeframe_sec = preset.timeframe_sec
+        bot.stop_loss_pct = preset.stop_loss_pct
+        bot.take_profit_pct = preset.take_profit_pct
+        bot.trailing_stop_pct = preset.trailing_stop_pct
+        bot.cooldown_sec = preset.cooldown_sec
+        bot.updated_at = _utc_now().isoformat()
+        return True
+    return False

@@ -170,7 +170,12 @@ export function EquityChart({ bots, snapshots }: Props) {
       </div>
 
       <div style={{ width: '100%', overflow: 'hidden' }}>
-        <svg viewBox={`0 0 ${W} ${H}`} width="100%" height="auto" role="img" aria-label="Bot performance chart">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          style={{ width: '100%', height: 'auto', display: 'block' }}
+          role="img"
+          aria-label="Bot performance chart"
+        >
           {yTicks.map((val, i) => {
             const y = yOf(val);
             return (

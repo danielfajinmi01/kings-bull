@@ -145,7 +145,7 @@ class CoinbaseFeed:
         )
 
     def fetch_closed_candles(
-        self, product: str, granularity: int = 300, limit: int = 80
+        self, product: str, granularity: int = 300, limit: int = 120
     ) -> List[Candle]:
         """Return strictly closed OHLCV candles sorted oldest -> newest (no repainting)."""
         if granularity not in ALLOWED_GRANULARITIES:

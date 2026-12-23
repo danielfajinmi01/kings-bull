@@ -14,13 +14,13 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
   const [name, setName] = useState('My $1,000 BTC Bot');
   const [product, setProduct] = useState('BTC-USD');
   const [strategy, setStrategy] = useState('ema_crossover');
-  const [timeframe, setTimeframe] = useState(300);
+  const [timeframe, setTimeframe] = useState(900);
   const [capital, setCapital] = useState('1000');
   const [allocationPct, setAllocationPct] = useState('50');
   const [feePct, setFeePct] = useState('0.25');
-  const [stopLossPct, setStopLossPct] = useState('2.0');
-  const [takeProfitPct, setTakeProfitPct] = useState('4.0');
-  const [trailingPct, setTrailingPct] = useState('1.5');
+  const [stopLossPct, setStopLossPct] = useState('3.0');
+  const [takeProfitPct, setTakeProfitPct] = useState('6.0');
+  const [trailingPct, setTrailingPct] = useState('2.0');
   const [dailyLossPct, setDailyLossPct] = useState('5.0');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +43,7 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
         take_profit_pct: Number(takeProfitPct) / 100,
         trailing_stop_pct: Number(trailingPct) / 100,
         max_daily_loss_pct: Number(dailyLossPct) / 100,
-        cooldown_sec: 900,
+        cooldown_sec: Math.max(timeframe, 1800),
       });
       onClose();
     } catch (err) {
@@ -109,7 +109,7 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
           <div className="field">
             <label>Trading Rule</label>
             <select value={strategy} onChange={(e) => setStrategy(e.target.value)}>
-              <option value="ema_crossover">Trend Follower (EMA 9/21)</option>
+              <option value="ema_crossover">Trend Follower (EMA 12/26)</option>
               <option value="rsi_reversion">Dip Buyer (RSI 14)</option>
               <option value="donchian_breakout">Breakout Hunter (20/10)</option>
               <option value="buy_hold">Buy &amp; Hold Benchmark</option>
@@ -119,10 +119,10 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
           <div className="field">
             <label>Candle Speed</label>
             <select value={timeframe} onChange={(e) => setTimeframe(Number(e.target.value))}>
-              <option value={60}>1 minute (fast)</option>
-              <option value={300}>5 minutes (balanced)</option>
-              <option value={900}>15 minutes (swing)</option>
-              <option value={3600}>1 hour (calm)</option>
+              <option value={60}>1 minute (high fee churn)</option>
+              <option value={300}>5 minutes (fast)</option>
+              <option value={900}>15 minutes (recommended swing)</option>
+              <option value={3600}>1 hour (calm trend)</option>
             </select>
           </div>
 
