@@ -1,88 +1,195 @@
-import { Activity, DollarSign, ShieldAlert, TrendingUp } from 'lucide-react';
-import { Bot } from '../types';
+import { ArrowDownRight, ArrowUpRight, Wallet } from 'lucide-react';
+import { Bot, Trade } from '../types';
 import { formatPct, formatUsd } from '../lib/format';
 
 interface Props {
   bots: Bot[];
+  trades: Trade[];
+  selectedBotId: string;
+  onSelectBot: (botId: string) => void;
 }
 
-export function PortfolioStats({ bots }: Props) {
+export function PortfolioStats({ bots, trades, selectedBotId, onSelectBot }: Props) {
   const activeBots = bots.filter((b) => b.strategy !== 'buy_hold');
   const benchmark = bots.find((b) => b.strategy === 'buy_hold');
 
-  const totalStart = activeBots.reduce((acc, b) => acc + b.starting_capital, 0);
-  const totalEquity = activeBots.reduce((acc, b) => acc + b.equity, 0);
-  const totalPnl = totalEquity - totalStart;
-  const totalReturnPct = totalStart > 0 ? (totalPnl / totalStart) * 100 : 0;
-  const totalFees = activeBots.reduce((acc, b) => acc + b.total_fees + b.total_slippage, 0);
-  const openPositions = activeBots.filter((b) => b.base_qty > 0).length;
-  const totalWins = activeBots.reduce((acc, b) => acc + b.wins, 0);
-  const totalLosses = activeBots.reduce((acc, b) => acc + b.losses, 0);
-  const closedTrips = totalWins + totalLosses;
-  const winRate = closedTrips > 0 ? (totalWins / closedTrips) * 100 : null;
+  const scopedBots =
+    selectedBotId === 'all'
+      ? activeBots
+      : bots.filter((b) => b.id === selectedBotId);
 
-  const bestBot = [...activeBots].sort((a, b) => b.net_return_pct - a.net_return_pct)[0];
-  const alphaVsBench =
-    bestBot && benchmark ? bestBot.net_return_pct - benchmark.net_return_pct : null;
+  const totalStart = scopedBots.reduce((acc, b) => acc + b.starting_capital, 0);
+  const availableCash = scopedBots.reduce((acc, b) => acc + b.cash, 0);
+  const totalEquity = scopedBots.reduce((acc, b) => acc + b.equity, 0);
+  const inActiveTrades = Math.max(0, totalEquity - availableCash);
+  const totalProfit = totalEquity - totalStart;
+  const totalReturnPct = totalStart > 0 ? (totalProfit / totalStart) * 100 : 0;
+
+  const scopedIds = new Set(scopedBots.map((b) => b.id));
+  const realizedProfit = trades
+    .filter((t) => scopedIds.has(t.bot_id) && t.side === 'sell' && t.realized_pnl != null)
+    .reduce((acc, t) => acc + (t.realized_pnl || 0), 0);
+
+  const openUnrealized = scopedBots.reduce((acc, b) => {
+    if (b.base_qty <= 0 || b.avg_entry_price <= 0) return acc;
+    const netPos = b.base_qty * b.last_bid * (1 - b.slippage_rate) * (1 - b.fee_rate);
+    const entryCost = b.base_qty * b.avg_entry_price * (1 + b.fee_rate);
+    return acc + (netPos - entryCost);
+  }, 0);
+
+  const totalFees = scopedBots.reduce((acc, b) => acc + b.total_fees + b.total_slippage, 0);
+  const openCount = scopedBots.filter((b) => b.base_qty > 0).length;
+
+  const cashPct = totalEquity > 0 ? Math.min(100, (availableCash / totalEquity) * 100) : 100;
+  const tradePct = Math.max(0, 100 - cashPct);
+
+  const profitPositive = totalProfit >= 0;
+  const scopeLabel =
+    selectedBotId === 'all'
+      ? `All Active Bots (${activeBots.length})`
+      : scopedBots[0]?.name || 'Selected Bot';
 
   return (
-    <div className="kpi-grid">
-      <div className="kpi-card">
-        <div className="kpi-label">
-          <span>Active Bots Equity</span>
-          <DollarSign size={15} />
-        </div>
-        <div className="kpi-value mono">{formatUsd(totalEquity)}</div>
-        <div className="kpi-sub mono">
-          Dummy capital: {formatUsd(totalStart)} ({activeBots.length} active)
-        </div>
-      </div>
-
-      <div className="kpi-card">
-        <div className="kpi-label">
-          <span>Combined Net P&amp;L</span>
-          <TrendingUp size={15} />
-        </div>
-        <div className={`kpi-value mono ${totalPnl >= 0 ? 'pos' : 'neg'}`}>
-          {formatUsd(totalPnl, true)}
-        </div>
-        <div className={`kpi-sub mono ${totalReturnPct >= 0 ? 'pos' : 'neg'}`}>
-          {formatPct(totalReturnPct)} net after fees &amp; exit spread
-        </div>
-      </div>
-
-      <div className="kpi-card">
-        <div className="kpi-label">
-          <span>Top Bot vs Benchmark</span>
-          <Activity size={15} />
-        </div>
-        <div className="kpi-value mono">
-          {bestBot ? formatPct(bestBot.net_return_pct) : '—'}
-        </div>
-        <div className="kpi-sub">
-          {bestBot ? bestBot.name : 'No active bots'}
-          {alphaVsBench != null && (
-            <span className={`mono ${alphaVsBench >= 0 ? 'pos' : 'neg'}`}>
-              {' '}
-              ({formatPct(alphaVsBench)} vs B&amp;H)
+    <section className="wallet-hero" aria-label="Wallet and bot profit overview">
+      <div className="wallet-top">
+        <div>
+          <div className="wallet-eyebrow">
+            <Wallet size={15} color="#f0b90b" />
+            <span>Estimated Total Balance · {scopeLabel}</span>
+          </div>
+          <div className="wallet-total mono">{formatUsd(totalEquity)}</div>
+          <div className="wallet-subline">
+            <span>
+              Starting dummy money: <strong className="mono">{formatUsd(totalStart)}</strong>
             </span>
-          )}
+            <span>·</span>
+            <span>
+              Viewing:{' '}
+              <select
+                aria-label="Filter wallet overview by bot"
+                value={selectedBotId}
+                onChange={(e) => onSelectBot(e.target.value)}
+                style={{
+                  background: '#0b0e11',
+                  color: '#f0b90b',
+                  border: '1px solid #2b3139',
+                  borderRadius: 6,
+                  padding: '3px 8px',
+                  fontSize: '0.78rem',
+                  fontWeight: 600,
+                }}
+              >
+                <option value="all">All Active Bots Combined</option>
+                {bots.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </span>
+          </div>
+        </div>
+
+        <div className={`profit-spotlight ${profitPositive ? 'pos-box' : 'neg-box'}`}>
+          <span style={{ fontSize: '0.74rem', color: '#b7bdc6', fontWeight: 600 }}>
+            {profitPositive ? 'Bot Profit Made' : 'Bot Loss So Far'}
+          </span>
+          <div className={`profit-big mono ${profitPositive ? 'pos' : 'neg'}`}>
+            {formatUsd(totalProfit, true)}
+          </div>
+          <div
+            className={`mono ${profitPositive ? 'pos' : 'neg'}`}
+            style={{ fontSize: '0.8rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}
+          >
+            {profitPositive ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
+            <span>{formatPct(totalReturnPct)} net return</span>
+            {benchmark && selectedBotId === 'all' && (
+              <span className="muted" style={{ marginLeft: 4 }}>
+                (vs B&amp;H {formatPct(benchmark.net_return_pct)})
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="kpi-card">
-        <div className="kpi-label">
-          <span>Win Rate &amp; Friction</span>
-          <ShieldAlert size={15} />
+      {/* 3 crystal-clear money buckets: Available Cash | In Active Trades | Bot Profit / Loss */}
+      <div className="money-buckets">
+        <div className="bucket">
+          <div className="bucket-head">
+            <span>
+              <span className="bucket-dot" style={{ background: '#f0b90b' }} />
+              Available Cash (Free USD)
+            </span>
+            <span className="mono gold">{cashPct.toFixed(0)}%</span>
+          </div>
+          <div className="bucket-val mono">{formatUsd(availableCash)}</div>
+          <div className="bucket-desc">
+            Safe cash sitting in your virtual wallet right now, ready for the next buy signal.
+          </div>
         </div>
-        <div className="kpi-value mono">
-          {winRate != null ? `${winRate.toFixed(0)}%` : `${openPositions} Open`}
+
+        <div className="bucket">
+          <div className="bucket-head">
+            <span>
+              <span className="bucket-dot" style={{ background: '#3b82f6' }} />
+              Money In Active Trades
+            </span>
+            <span className="mono blue">{tradePct.toFixed(0)}%</span>
+          </div>
+          <div className="bucket-val mono">{formatUsd(inActiveTrades)}</div>
+          <div className="bucket-desc">
+            {openCount > 0
+              ? `Live value of crypto currently held across ${openCount} open position${openCount > 1 ? 's' : ''}.`
+              : 'No coins held right now — 100% of your funds are safely in cash.'}
+          </div>
         </div>
-        <div className="kpi-sub mono">
-          {closedTrips > 0 ? `${totalWins}W / ${totalLosses}L · ` : ''}
-          Costs: {formatUsd(totalFees)}
+
+        <div className="bucket">
+          <div className="bucket-head">
+            <span>
+              <span
+                className="bucket-dot"
+                style={{ background: profitPositive ? '#0ecb81' : '#f6465d' }}
+              />
+              Profit &amp; Loss Breakdown
+            </span>
+            <span className="mono muted">Fees: {formatUsd(totalFees)}</span>
+          </div>
+          <div className={`bucket-val mono ${profitPositive ? 'pos' : 'neg'}`}>
+            {formatUsd(totalProfit, true)}
+          </div>
+          <div className="bucket-split mono">
+            <span>
+              Closed:{' '}
+              <strong className={realizedProfit >= 0 ? 'pos' : 'neg'}>
+                {formatUsd(realizedProfit, true)}
+              </strong>
+            </span>
+            <span>
+              Open:{' '}
+              <strong className={openUnrealized >= 0 ? 'pos' : 'neg'}>
+                {formatUsd(openUnrealized, true)}
+              </strong>
+            </span>
+          </div>
         </div>
       </div>
-    </div>
+
+      {/* Visual Cash vs In-Trade Bar */}
+      <div className="alloc-bar-wrap">
+        <div className="alloc-bar">
+          <div className="alloc-seg-cash" style={{ width: `${cashPct}%` }} />
+          <div className="alloc-seg-trade" style={{ width: `${tradePct}%` }} />
+        </div>
+        <div className="alloc-legend mono">
+          <span>
+            <strong className="gold">■</strong> Available Cash: {formatUsd(availableCash)}
+          </span>
+          <span>
+            <strong className="blue">■</strong> In Active Trades: {formatUsd(inActiveTrades)}
+          </span>
+        </div>
+      </div>
+    </section>
   );
 }

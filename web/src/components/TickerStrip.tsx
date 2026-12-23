@@ -1,3 +1,4 @@
+import { Radio } from 'lucide-react';
 import { MarketTick } from '../types';
 import { formatPct, formatPrice, formatRelativeTime } from '../lib/format';
 
@@ -6,55 +7,45 @@ interface Props {
 }
 
 export function TickerStrip({ ticks }: Props) {
-  if (!ticks.length) {
-    return (
-      <div className="ticker-strip">
-        {['BTC-USD', 'ETH-USD', 'SOL-USD'].map((pair) => (
-          <div key={pair} className="ticker-card">
-            <div className="ticker-top">
-              <span className="ticker-pair">{pair}</span>
-              <span className="tag">Connecting...</span>
-            </div>
-            <div className="ticker-price mono muted">—</div>
-            <div className="ticker-meta">
-              <span>Live Coinbase feed</span>
-              <span>Waiting</span>
-            </div>
-          </div>
-        ))}
-      </div>
-    );
-  }
+  const latestUpdate = ticks.reduce<string | null>((acc, t) => {
+    if (!acc || Date.parse(t.updated_at) > Date.parse(acc)) return t.updated_at;
+    return acc;
+  }, null);
 
   return (
-    <div className="ticker-strip">
-      {ticks.map((t) => {
-        const chg = t.change_24h_pct;
-        const spreadBps = t.price > 0 ? ((t.ask - t.bid) / t.price) * 10000 : 0;
-        return (
-          <div key={t.product} className="ticker-card">
-            <div className="ticker-top">
-              <span className="ticker-pair">{t.product}</span>
-              {chg != null ? (
-                <span className={`bot-pnl-pill mono ${chg >= 0 ? 'pos' : 'neg'}`}>
-                  {formatPct(chg)} 24h
-                </span>
-              ) : (
-                <span className="tag">LIVE</span>
-              )}
-            </div>
-            <div className="ticker-price mono">{formatPrice(t.price)}</div>
-            <div className="ticker-meta mono">
-              <span>
-                B {formatPrice(t.bid)} / A {formatPrice(t.ask)}
-              </span>
-              <span>
-                {spreadBps.toFixed(1)} bps · {formatRelativeTime(t.updated_at)}
-              </span>
-            </div>
-          </div>
-        );
-      })}
+    <div className="market-strip" aria-label="Live coin market prices">
+      <div className="market-strip-label">
+        <Radio size={13} color="#f0b90b" />
+        <span>Live Coin Market Prices</span>
+        {latestUpdate && (
+          <span className="mono" style={{ color: '#5e6673', fontWeight: 500 }}>
+            · {formatRelativeTime(latestUpdate)}
+          </span>
+        )}
+      </div>
+
+      <div className="market-pills">
+        {ticks.length === 0 ? (
+          <span className="muted" style={{ fontSize: '0.8rem' }}>
+            Waiting for live Coinbase prices...
+          </span>
+        ) : (
+          ticks.map((t) => {
+            const chg = t.change_24h_pct;
+            return (
+              <div key={t.product} className="market-item">
+                <span className="market-pair">{t.product.replace('-USD', '')}</span>
+                <span className="mono">{formatPrice(t.price)}</span>
+                {chg != null && (
+                  <span className={`market-chg mono ${chg >= 0 ? 'pos' : 'neg'}`}>
+                    {formatPct(chg)}
+                  </span>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
     </div>
   );
 }

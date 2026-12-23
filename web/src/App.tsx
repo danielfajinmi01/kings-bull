@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
+  AlertTriangle,
+  CandlestickChart,
   Database,
   Download,
   Plus,
@@ -20,6 +21,7 @@ import {
 import { formatRelativeTime } from './lib/format';
 import { TickerStrip } from './components/TickerStrip';
 import { PortfolioStats } from './components/PortfolioStats';
+import { TradingFlow } from './components/TradingFlow';
 import { EquityChart } from './components/EquityChart';
 import { BotCard } from './components/BotCard';
 import { TradeLedger } from './components/TradeLedger';
@@ -30,6 +32,8 @@ interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
+
+type ViewTab = 'overview' | 'bots' | 'history';
 
 export function App() {
   const [supaCfg, setSupaCfg] = useState<SupabaseRuntimeConfig>(() =>
@@ -49,6 +53,8 @@ export function App() {
     snapshots: {},
   });
 
+  const [activeTab, setActiveTab] = useState<ViewTab>('overview');
+  const [selectedBotId, setSelectedBotId] = useState<string>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
@@ -60,7 +66,7 @@ export function App() {
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 3500);
+    }, 3800);
   }, []);
 
   const refresh = useCallback(
@@ -121,6 +127,16 @@ export function App() {
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
 
+  const latestTickIso = useMemo(() => {
+    return state.ticks.reduce<string | null>((acc, t) => {
+      if (!acc || Date.parse(t.updated_at) > Date.parse(acc)) return t.updated_at;
+      return acc;
+    }, null);
+  }, [state.ticks]);
+
+  const tickAgeSec = latestTickIso ? (Date.now() - Date.parse(latestTickIso)) / 1000 : Infinity;
+  const engineLive = state.connected && tickAgeSec < 180;
+
   const handleInstall = async () => {
     if (!installEvent) return;
     await installEvent.prompt();
@@ -137,7 +153,7 @@ export function App() {
       await client.sendBotAction(botId, action);
       notify(
         client.mode === 'supabase'
-          ? `Queued "${action}" command via Supabase — bot runner applies within 10s.`
+          ? `Sent "${action}" command — the bot engine applies it on its next 10s cycle.`
           : `Bot ${action}d successfully.`
       );
       await refresh();
@@ -152,7 +168,7 @@ export function App() {
     await client.createBot(input);
     notify(
       client.mode === 'supabase'
-        ? 'Queued new paper bot via Supabase!'
+        ? `Queued "${input.name}" — it will appear as soon as the bot engine is running.`
         : `Launched "${input.name}" on ${input.product}!`
     );
     await refresh();
@@ -161,59 +177,82 @@ export function App() {
   const handleSaveSupabase = (cfg: SupabaseRuntimeConfig) => {
     saveSupabaseConfig(cfg);
     setSupaCfg(cfg);
-    notify('Connected PWA to Supabase Free Realtime!');
+    notify('Connected to Supabase Realtime!');
   };
 
   const handleDisconnectSupabase = () => {
     clearSupabaseConfig();
     setSupaCfg({ url: '', anonKey: '' });
-    notify('Switched back to Local SQLite engine.');
+    notify('Switched to Local Engine mode.');
   };
+
+  const statusClass = !state.connected ? 'offline' : engineLive ? 'live' : 'stale';
+  const statusLabel = !state.connected
+    ? 'Disconnected'
+    : engineLive
+    ? 'Bot Engine Live'
+    : 'Bot Engine Paused';
 
   return (
     <div className="app-shell">
+      {/* Binance-style Top Navigation */}
       <header className="topbar">
         <div className="brand">
-          <div className="brand-logo">
-            <Activity size={20} />
+          <div className="brand-mark">
+            <CandlestickChart size={19} />
           </div>
           <div>
             <h1>
-              PaperDesk
-              <span className="paper-pill">Dummy Money Only</span>
+              KingsBull
+              <span className="paper-pill">Paper Money</span>
             </h1>
-            <p className="brand-sub">
-              Live Coinbase market rates · 24/7 rule-based paper strategies
-            </p>
+            <p className="brand-sub">Simulated Crypto Trading Dashboard</p>
           </div>
         </div>
 
+        <nav className="nav-tabs" aria-label="Dashboard sections">
+          <button
+            type="button"
+            className={`nav-tab ${activeTab === 'overview' ? 'active' : ''}`}
+            onClick={() => setActiveTab('overview')}
+          >
+            Overview
+          </button>
+          <button
+            type="button"
+            className={`nav-tab ${activeTab === 'bots' ? 'active' : ''}`}
+            onClick={() => setActiveTab('bots')}
+          >
+            Bots ({state.bots.length})
+          </button>
+          <button
+            type="button"
+            className={`nav-tab ${activeTab === 'history' ? 'active' : ''}`}
+            onClick={() => setActiveTab('history')}
+          >
+            History ({state.trades.length})
+          </button>
+        </nav>
+
         <div className="topbar-actions">
-          <span className={`status-chip ${state.connected ? 'online' : 'offline'}`}>
-            <span className={`pulse-dot ${state.connected ? '' : 'off'}`} />
-            {state.connected
-              ? state.connectionMode === 'supabase'
-                ? 'Supabase Realtime'
-                : 'Local Live Engine'
-              : 'Disconnected'}
-            {state.lastUpdatedAt && (
-              <span className="mono muted">· {formatRelativeTime(state.lastUpdatedAt)}</span>
-            )}
+          <span className={`status-chip ${statusClass}`}>
+            <span className={`pulse-dot ${statusClass === 'live' ? '' : statusClass === 'stale' ? 'stale' : 'off'}`} />
+            {statusLabel}
           </span>
 
           {installEvent && (
             <button type="button" className="btn" onClick={handleInstall}>
-              <Download size={14} /> Install PWA
+              <Download size={14} /> Install
             </button>
           )}
 
           <button
             type="button"
-            className="btn btn-supabase"
+            className="btn"
             onClick={() => setShowSupabase(true)}
+            title="Database connection"
           >
-            <Database size={14} />
-            {state.connectionMode === 'supabase' ? 'Supabase Connected' : 'Connect Supabase'}
+            <Database size={14} color="#0ecb81" />
           </button>
 
           <button
@@ -221,15 +260,14 @@ export function App() {
             className="btn"
             disabled={refreshing}
             onClick={() => void refresh(true)}
-            title="Fetch live rates now"
+            title="Refresh data"
           >
             <RefreshCw size={14} />
-            Refresh
           </button>
 
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-gold"
             onClick={() => setShowCreate(true)}
           >
             <Plus size={15} /> New Bot
@@ -248,39 +286,95 @@ export function App() {
         </div>
       )}
 
+      {state.connected && !engineLive && latestTickIso && (
+        <div className="banner warn">
+          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <AlertTriangle size={16} />
+            <span>
+              <strong>Bot engine is currently offline</strong> (last live price update{' '}
+              {formatRelativeTime(latestTickIso)}). Start your Render worker or run{' '}
+              <code className="mono">python3 -m bot.server</code> so bots resume trading live.
+            </span>
+          </span>
+        </div>
+      )}
+
+      {/* Compact Live Coin Market Prices Strip (clearly separated from wallet cash & profit) */}
       <TickerStrip ticks={state.ticks} />
 
-      <PortfolioStats bots={state.bots} />
+      {/* Always show Wallet & Profit Hero on Overview */}
+      {activeTab === 'overview' && (
+        <>
+          <PortfolioStats
+            bots={state.bots}
+            trades={state.trades}
+            selectedBotId={selectedBotId}
+            onSelectBot={setSelectedBotId}
+          />
 
-      <EquityChart bots={state.bots} snapshots={state.snapshots} />
+          <TradingFlow bots={state.bots} engineLive={engineLive} />
 
-      <section>
-        <div className="panel-header" style={{ marginBottom: 10 }}>
-          <div>
-            <h2 className="panel-title">Paper Trading Bots ({state.bots.length})</h2>
-            <p className="panel-sub">
-              Compare strategies side-by-side on real prices before risking a dollar of real money.
-            </p>
+          <EquityChart bots={state.bots} snapshots={state.snapshots} />
+
+          <section>
+            <div className="panel-header" style={{ marginBottom: 10 }}>
+              <div>
+                <h2 className="panel-title">Your Trading Bots ({state.bots.length})</h2>
+                <p className="panel-sub">
+                  Each card separates <strong>Bot Profit Made</strong> from <strong>Available Cash</strong> and{' '}
+                  <strong>Money In Trade</strong>.
+                </p>
+              </div>
+            </div>
+            <div className="bots-grid">
+              {state.bots.map((bot) => (
+                <BotCard
+                  key={bot.id}
+                  bot={bot}
+                  busy={busyId === bot.id}
+                  onAction={handleBotAction}
+                />
+              ))}
+            </div>
+          </section>
+
+          <TradeLedger trades={state.trades} bots={state.bots} />
+        </>
+      )}
+
+      {activeTab === 'bots' && (
+        <section>
+          <div className="panel-header" style={{ marginBottom: 12 }}>
+            <div>
+              <h2 className="panel-title">All Paper Trading Bots ({state.bots.length})</h2>
+              <p className="panel-sub">
+                Pause, resume, reset balances, or launch a custom $1,000 paper bot anytime.
+              </p>
+            </div>
+            <button type="button" className="btn btn-gold" onClick={() => setShowCreate(true)}>
+              <Plus size={15} /> Create Bot
+            </button>
           </div>
-        </div>
-        <div className="bots-grid">
-          {state.bots.map((bot) => (
-            <BotCard
-              key={bot.id}
-              bot={bot}
-              busy={busyId === bot.id}
-              onAction={handleBotAction}
-            />
-          ))}
-        </div>
-      </section>
+          <div className="bots-grid">
+            {state.bots.map((bot) => (
+              <BotCard
+                key={bot.id}
+                bot={bot}
+                busy={busyId === bot.id}
+                onAction={handleBotAction}
+              />
+            ))}
+          </div>
+        </section>
+      )}
 
-      <TradeLedger trades={state.trades} bots={state.bots} />
+      {activeTab === 'history' && (
+        <TradeLedger trades={state.trades} bots={state.bots} />
+      )}
 
       <footer className="footer-note">
-        PaperDesk simulates virtual wallets against public Coinbase Exchange bid/ask rates with
-        realistic fees, slippage, stop-loss, take-profit, and daily loss circuit breakers. Zero real
-        funds or exchange API keys are used.
+        KingsBull PaperDesk · Virtual money tested against real Coinbase Exchange bid/ask rates with
+        realistic fees, stop-loss &amp; take-profit rules.
       </footer>
 
       {showCreate && (

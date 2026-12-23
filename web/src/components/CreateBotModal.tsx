@@ -8,14 +8,15 @@ interface Props {
 }
 
 const PRODUCTS = ['BTC-USD', 'ETH-USD', 'SOL-USD', 'AVAX-USD', 'LINK-USD', 'DOGE-USD'];
+const CAPITAL_PRESETS = ['500', '1000', '5000', '10000'];
 
 export function CreateBotModal({ onClose, onCreate }: Props) {
-  const [name, setName] = useState('Night Owl BTC');
+  const [name, setName] = useState('My $1,000 BTC Bot');
   const [product, setProduct] = useState('BTC-USD');
   const [strategy, setStrategy] = useState('ema_crossover');
   const [timeframe, setTimeframe] = useState(300);
-  const [capital, setCapital] = useState('10000');
-  const [allocationPct, setAllocationPct] = useState('25');
+  const [capital, setCapital] = useState('1000');
+  const [allocationPct, setAllocationPct] = useState('50');
   const [feePct, setFeePct] = useState('0.25');
   const [stopLossPct, setStopLossPct] = useState('2.0');
   const [takeProfitPct, setTakeProfitPct] = useState('4.0');
@@ -56,7 +57,7 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h2>Launch New Paper Bot</h2>
+          <h2>Create New Paper Bot</h2>
           <button type="button" className="btn btn-sm" onClick={onClose} aria-label="Close">
             <X size={15} />
           </button>
@@ -70,8 +71,32 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
             <input value={name} onChange={(e) => setName(e.target.value)} required />
           </div>
 
+          <div className="field full">
+            <label>Starting Dummy Cash ($ USD)</label>
+            <input
+              type="number"
+              min="100"
+              step="50"
+              value={capital}
+              onChange={(e) => setCapital(e.target.value)}
+              required
+            />
+            <div className="preset-row">
+              {CAPITAL_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`preset-btn mono ${capital === preset ? 'active' : ''}`}
+                  onClick={() => setCapital(preset)}
+                >
+                  ${Number(preset).toLocaleString()}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="field">
-            <label>Crypto Pair (Coinbase Live)</label>
+            <label>Coin Pair</label>
             <select value={product} onChange={(e) => setProduct(e.target.value)}>
               {PRODUCTS.map((p) => (
                 <option key={p} value={p}>
@@ -82,17 +107,17 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
           </div>
 
           <div className="field">
-            <label>Strategy Rule</label>
+            <label>Trading Rule</label>
             <select value={strategy} onChange={(e) => setStrategy(e.target.value)}>
-              <option value="ema_crossover">EMA 9/21 Trend Follower</option>
-              <option value="rsi_reversion">RSI(14) Mean Reversion</option>
-              <option value="donchian_breakout">Donchian 20/10 Breakout</option>
+              <option value="ema_crossover">Trend Follower (EMA 9/21)</option>
+              <option value="rsi_reversion">Dip Buyer (RSI 14)</option>
+              <option value="donchian_breakout">Breakout Hunter (20/10)</option>
               <option value="buy_hold">Buy &amp; Hold Benchmark</option>
             </select>
           </div>
 
           <div className="field">
-            <label>Candle Timeframe</label>
+            <label>Candle Speed</label>
             <select value={timeframe} onChange={(e) => setTimeframe(Number(e.target.value))}>
               <option value={60}>1 minute (fast)</option>
               <option value={300}>5 minutes (balanced)</option>
@@ -102,19 +127,7 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
           </div>
 
           <div className="field">
-            <label>Dummy Capital ($ USD)</label>
-            <input
-              type="number"
-              min="100"
-              step="100"
-              value={capital}
-              onChange={(e) => setCapital(e.target.value)}
-              required
-            />
-          </div>
-
-          <div className="field">
-            <label>Position Size (% of capital)</label>
+            <label>Cash Used Per Trade (%)</label>
             <input
               type="number"
               min="5"
@@ -126,19 +139,7 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
           </div>
 
           <div className="field">
-            <label>Fee per Side (%)</label>
-            <input
-              type="number"
-              min="0"
-              max="2"
-              step="0.05"
-              value={feePct}
-              onChange={(e) => setFeePct(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label>Stop-Loss (%)</label>
+            <label>Safety Stop-Loss (%)</label>
             <input
               type="number"
               min="0"
@@ -150,7 +151,7 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
           </div>
 
           <div className="field">
-            <label>Take-Profit (%)</label>
+            <label>Profit Target (%)</label>
             <input
               type="number"
               min="0"
@@ -162,7 +163,7 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
           </div>
 
           <div className="field">
-            <label>Trailing Stop (% — 0 to disable)</label>
+            <label>Trailing Profit Lock (%)</label>
             <input
               type="number"
               min="0"
@@ -174,7 +175,19 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
           </div>
 
           <div className="field">
-            <label>Daily Max Loss Breaker (%)</label>
+            <label>Exchange Fee / Side (%)</label>
+            <input
+              type="number"
+              min="0"
+              max="2"
+              step="0.05"
+              value={feePct}
+              onChange={(e) => setFeePct(e.target.value)}
+            />
+          </div>
+
+          <div className="field full">
+            <label>Daily Max Loss Protection (% — auto-pauses bot for the day if hit)</label>
             <input
               type="number"
               min="0"
@@ -189,8 +202,8 @@ export function CreateBotModal({ onClose, onCreate }: Props) {
             <button type="button" className="btn" onClick={onClose}>
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary" disabled={submitting}>
-              {submitting ? 'Launching...' : 'Start Paper Bot'}
+            <button type="submit" className="btn btn-gold" disabled={submitting}>
+              {submitting ? 'Creating...' : 'Launch Paper Bot'}
             </button>
           </div>
         </form>

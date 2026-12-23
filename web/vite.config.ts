@@ -10,12 +10,12 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192.png', 'pwa-512.png'],
       manifest: {
-        name: 'PaperDesk — Live Crypto Paper Bot',
-        short_name: 'PaperDesk',
+        name: 'KingsBull — Crypto Paper Trading Bot',
+        short_name: 'KingsBull',
         description:
           '24/7 simulated crypto trading bots running on live Coinbase market rates with Supabase Free sync.',
-        theme_color: '#090d16',
-        background_color: '#090d16',
+        theme_color: '#0b0e11',
+        background_color: '#0b0e11',
         display: 'standalone',
         orientation: 'portrait-primary',
         start_url: '/',

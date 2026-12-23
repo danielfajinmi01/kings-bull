@@ -21,11 +21,11 @@ export function TradeLedger({ trades, bots }: Props) {
       <div className="panel-header">
         <div>
           <h2 className="panel-title">
-            <ReceiptText size={17} color="#06b6d4" />
-            Simulated Fill Ledger ({filtered.length})
+            <ReceiptText size={17} color="#f0b90b" />
+            Trade History ({filtered.length})
           </h2>
           <p className="panel-sub">
-            Every dummy fill includes real bid/ask spread, slippage, and exchange fees.
+            Every simulated Buy and Sell order, including coin price, fees, and exact profit or loss made.
           </p>
         </div>
 
@@ -34,12 +34,12 @@ export function TradeLedger({ trades, bots }: Props) {
           value={filterBot}
           onChange={(e) => setFilterBot(e.target.value)}
           style={{
-            background: '#090d16',
-            color: '#f1f5f9',
-            border: '1px solid rgba(148,163,184,0.25)',
-            borderRadius: 10,
+            background: '#0b0e11',
+            color: '#eaecef',
+            border: '1px solid #2b3139',
+            borderRadius: 8,
             padding: '7px 10px',
-            fontSize: '0.82rem',
+            fontSize: '0.8rem',
           }}
         >
           <option value="all">All bots</option>
@@ -52,8 +52,8 @@ export function TradeLedger({ trades, bots }: Props) {
       </div>
 
       {filtered.length === 0 ? (
-        <p className="muted" style={{ fontSize: '0.86rem', margin: '8px 0 0' }}>
-          No simulated fills yet for this selection. Bots are watching live Coinbase candles and will log every entry/exit here automatically.
+        <p className="muted" style={{ fontSize: '0.84rem', margin: '6px 0 0' }}>
+          No completed orders yet for this filter. As soon as a bot buys or sells, it appears here with exact dollar profit/loss.
         </p>
       ) : (
         <div className="table-scroll">
@@ -62,25 +62,27 @@ export function TradeLedger({ trades, bots }: Props) {
               <tr>
                 <th>Time</th>
                 <th>Bot</th>
-                <th>Side</th>
-                <th>Pair</th>
-                <th>Fill Price</th>
+                <th>Action</th>
+                <th>Order Size</th>
+                <th>Coin Price</th>
                 <th>Quantity</th>
-                <th>Fee + Slip</th>
-                <th>Realized P&amp;L</th>
-                <th>Trigger Reason</th>
+                <th>Fee</th>
+                <th>Trade Profit / Loss</th>
+                <th>Why It Traded</th>
               </tr>
             </thead>
             <tbody>
               {filtered.map((t) => (
                 <tr key={t.id}>
                   <td className="mono muted">{formatTimeShort(t.executed_at)}</td>
-                  <td>{t.bot_name}</td>
+                  <td style={{ fontWeight: 600 }}>{t.bot_name}</td>
                   <td>
-                    <span className={`side-pill ${t.side}`}>{t.side}</span>
+                    <span className={`side-pill ${t.side}`}>
+                      {t.side === 'buy' ? 'BOUGHT' : 'SOLD'}
+                    </span>
                   </td>
-                  <td className="mono">{t.product}</td>
-                  <td className="mono">{formatPrice(t.price)}</td>
+                  <td className="mono">{formatUsd(t.quote_amount)}</td>
+                  <td className="mono muted">{formatPrice(t.price)}</td>
                   <td className="mono">{formatQty(t.qty, t.product)}</td>
                   <td className="mono muted">{formatUsd(t.fee + t.slippage)}</td>
                   <td
@@ -91,8 +93,9 @@ export function TradeLedger({ trades, bots }: Props) {
                         ? 'pos'
                         : 'neg'
                     }`}
+                    style={{ fontWeight: t.realized_pnl != null ? 700 : 400 }}
                   >
-                    {t.realized_pnl == null ? '—' : formatUsd(t.realized_pnl, true)}
+                    {t.realized_pnl == null ? 'Open entry' : formatUsd(t.realized_pnl, true)}
                   </td>
                   <td className="muted" style={{ whiteSpace: 'normal', minWidth: 220 }}>
                     {t.reason}

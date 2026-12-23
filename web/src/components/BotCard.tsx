@@ -1,4 +1,4 @@
-import { Brain, Pause, Play, RotateCcw, Trash2 } from 'lucide-react';
+import { Info, Pause, Play, RotateCcw, Trash2 } from 'lucide-react';
 import { Bot } from '../types';
 import {
   formatPct,
@@ -19,6 +19,8 @@ export function BotCard({ bot, busy, onAction }: Props) {
   const isBench = bot.strategy === 'buy_hold';
   const hasPos = bot.base_qty > 0;
   const pnlPos = bot.net_pnl >= 0;
+  const inTradeValue = Math.max(0, bot.equity - bot.cash);
+  const coinSymbol = bot.product.split('-')[0] || bot.product;
 
   const stopPrice =
     hasPos && bot.stop_loss_pct > 0 ? bot.avg_entry_price * (1 - bot.stop_loss_pct) : null;
@@ -39,89 +41,125 @@ export function BotCard({ bot, busy, onAction }: Props) {
 
   return (
     <article className={`bot-card ${isBench ? 'benchmark' : ''}`}>
+      {/* Header */}
       <div className="bot-head">
         <div>
           <h3 className="bot-name">{bot.name}</h3>
           <div className="bot-tags">
-            <span className="tag">{bot.product}</span>
+            <span className="tag" style={{ color: '#f0b90b' }}>{bot.product}</span>
             <span className="tag">{strategyLabel(bot.strategy)}</span>
             {!isBench && <span className="tag">{timeframeLabel(bot.timeframe_sec)}</span>}
           </div>
         </div>
         <span className={`tag ${bot.status}`}>
-          {bot.status === 'circuit_breaker' ? 'BREAKER' : bot.status.toUpperCase()}
+          {bot.status === 'circuit_breaker' ? 'DAILY STOP' : bot.status.toUpperCase()}
         </span>
       </div>
 
-      <div className="bot-equity-row">
-        <div className="bot-equity mono">{formatUsd(bot.equity)}</div>
-        <div className={`bot-pnl-pill mono ${pnlPos ? 'pos' : 'neg'}`}>
-          {formatUsd(bot.net_pnl, true)} ({formatPct(bot.net_return_pct)})
+      {/* 1. Headline: How much PROFIT / LOSS this bot has made */}
+      <div className="bot-profit-banner">
+        <div>
+          <div className="money-pill-label">
+            {pnlPos ? 'Bot Profit Made' : 'Bot Loss So Far'}
+          </div>
+          <div className={`bot-profit-num mono ${pnlPos ? 'pos' : 'neg'}`}>
+            {formatUsd(bot.net_pnl, true)}
+          </div>
+        </div>
+        <div style={{ textAlign: 'right' }}>
+          <div className={`mono ${pnlPos ? 'pos' : 'neg'}`} style={{ fontSize: '0.92rem', fontWeight: 700 }}>
+            {formatPct(bot.net_return_pct)}
+          </div>
+          <div className="muted mono" style={{ fontSize: '0.72rem' }}>
+            Total: {formatUsd(bot.equity)}
+          </div>
         </div>
       </div>
 
-      <div className="bot-metrics mono">
-        <div className="metric-item">
-          <span className="metric-label">Record</span>
-          <span className="metric-val">
-            {bot.wins}W / {bot.losses}L ({bot.trades_count})
+      {/* 2. Clear separation: Available Cash vs Money In Active Trade */}
+      <div className="bot-money-row">
+        <div className="money-pill">
+          <span className="money-pill-label">
+            <span className="gold">●</span> Available Cash
           </span>
+          <span className="money-pill-val mono">{formatUsd(bot.cash)}</span>
         </div>
-        <div className="metric-item">
-          <span className="metric-label">Max DD</span>
-          <span className="metric-val neg">-{bot.max_drawdown_pct.toFixed(2)}%</span>
-        </div>
-        <div className="metric-item">
-          <span className="metric-label">Fees+Slip</span>
-          <span className="metric-val">{formatUsd(bot.total_fees + bot.total_slippage)}</span>
+        <div className="money-pill">
+          <span className="money-pill-label">
+            <span className="blue">●</span> In {coinSymbol} Trade
+          </span>
+          <span className="money-pill-val mono">{formatUsd(inTradeValue)}</span>
         </div>
       </div>
 
+      {/* 3. Position & Safety Net (Stop-Loss / Take-Profit) */}
       {hasPos ? (
         <div className="position-box">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong className="mono">LONG {formatQty(bot.base_qty, bot.product)}</strong>
-            <span className={`mono ${unrealized >= 0 ? 'pos' : 'neg'}`}>
+          <div className="row-between">
+            <strong className="mono">HOLDING {formatQty(bot.base_qty, bot.product)}</strong>
+            <span className={`mono ${unrealized >= 0 ? 'pos' : 'neg'}`} style={{ fontWeight: 700 }}>
               {formatUsd(unrealized, true)} open
             </span>
           </div>
-          <div className="ticker-meta mono">
-            <span>Entry {formatPrice(bot.avg_entry_price)}</span>
-            <span>Bid {formatPrice(bot.last_bid)}</span>
+          <div className="row-between mono muted" style={{ fontSize: '0.73rem' }}>
+            <span>Bought at {formatPrice(bot.avg_entry_price)}</span>
+            <span>Now {formatPrice(bot.last_bid)}</span>
           </div>
           {stopPrice != null && tpPrice != null && (
             <>
               <div className="range-bar">
                 <div className="range-marker" style={{ left: `${markerPct}%` }} />
               </div>
-              <div className="ticker-meta mono">
-                <span className="neg">SL {formatPrice(stopPrice)}</span>
-                <span className="pos">TP {formatPrice(tpPrice)}</span>
+              <div className="row-between mono" style={{ fontSize: '0.71rem' }}>
+                <span className="neg">Stop-Loss {formatPrice(stopPrice)}</span>
+                <span className="pos">Target {formatPrice(tpPrice)}</span>
               </div>
             </>
           )}
         </div>
       ) : (
         <div className="position-box flat">
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <span>100% Cash (Waiting for setup)</span>
+          <div className="row-between">
+            <span>Sitting safely in USD cash</span>
             <span className="mono">
-              Order size: {formatUsd(Math.min(bot.cash, bot.starting_capital * bot.allocation_pct))}
+              Next trade: {formatUsd(Math.min(bot.cash, bot.starting_capital * bot.allocation_pct))}
             </span>
           </div>
         </div>
       )}
 
+      {/* 4. Plain-English Status + Coin Market Price */}
       <div className="brain-box">
-        <Brain size={15} style={{ flexShrink: 0, marginTop: 2, color: '#06b6d4' }} />
-        <div>
-          <strong className="mono" style={{ color: '#e2e8f0', marginRight: 6 }}>
-            {bot.last_signal}
-          </strong>
-          <span>{bot.last_reason || 'Waiting for next live tick...'}</span>
+        <Info size={15} style={{ flexShrink: 0, marginTop: 2, color: '#f0b90b' }} />
+        <div style={{ width: '100%' }}>
+          <div>
+            <strong className="mono" style={{ color: '#eaecef', marginRight: 6 }}>
+              {bot.last_signal}
+            </strong>
+            <span>{bot.last_reason || 'Waiting for next price update...'}</span>
+          </div>
+          {bot.last_price > 0 && (
+            <div className="muted mono" style={{ fontSize: '0.71rem', marginTop: 4 }}>
+              Live {coinSymbol} market rate: {formatPrice(bot.last_price)}
+            </div>
+          )}
         </div>
       </div>
 
+      {/* Compact stats footer */}
+      <div className="bot-stats-footer mono">
+        <span>
+          Wins/Losses: <strong>{bot.wins}W / {bot.losses}L</strong>
+        </span>
+        <span>
+          Max Drop: <strong className="neg">-{bot.max_drawdown_pct.toFixed(2)}%</strong>
+        </span>
+        <span>
+          Fees: <strong>{formatUsd(bot.total_fees + bot.total_slippage)}</strong>
+        </span>
+      </div>
+
+      {/* Controls */}
       <div className="bot-actions">
         <div style={{ display: 'flex', gap: 6 }}>
           {bot.status === 'running' ? (
@@ -136,7 +174,7 @@ export function BotCard({ bot, busy, onAction }: Props) {
           ) : (
             <button
               type="button"
-              className="btn btn-sm btn-primary"
+              className="btn btn-sm btn-green"
               disabled={busy}
               onClick={() => onAction(bot.id, 'resume')}
             >
@@ -148,7 +186,11 @@ export function BotCard({ bot, busy, onAction }: Props) {
             className="btn btn-sm"
             disabled={busy}
             onClick={() => {
-              if (window.confirm(`Reset "${bot.name}" back to ${formatUsd(bot.starting_capital)} dummy cash and clear its trades?`)) {
+              if (
+                window.confirm(
+                  `Reset "${bot.name}" back to ${formatUsd(bot.starting_capital)} cash and clear its trade history?`
+                )
+              ) {
                 onAction(bot.id, 'reset');
               }
             }}
