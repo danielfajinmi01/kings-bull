@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: kings-bull-bot
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
+      - key: BOT_POLL_SECONDS
+        value: "10"
+      - key: BOT_SNAPSHOT_SECONDS
+        value: "60"

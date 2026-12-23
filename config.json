@@ -1,0 +1,15 @@
+{
+  "start": 1797750000,
+  "end": 1800342000,
+  "rules": {
+    "product": "BTC-USD",
+    "hours": 720,
+    "fast": 20,
+    "slow": 50,
+    "capital": "10000",
+    "allocation": "0.20",
+    "fee_per_side": "0.006",
+    "slippage_per_side": "0.001",
+    "version": 1
+  }
+}

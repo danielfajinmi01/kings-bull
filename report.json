@@ -1,0 +1,17 @@
+{
+  "status": "waiting_for_first_closed_trial_hour",
+  "warmup_hours": 49,
+  "start_utc": "2026-12-20T07:00:00+00:00",
+  "end_utc": "2027-01-19T07:00:00+00:00",
+  "rules": {
+    "product": "BTC-USD",
+    "hours": 720,
+    "fast": 20,
+    "slow": 50,
+    "capital": "10000",
+    "allocation": "0.20",
+    "fee_per_side": "0.006",
+    "slippage_per_side": "0.001",
+    "version": 1
+  }
+}

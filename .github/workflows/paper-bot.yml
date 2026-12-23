@@ -1,0 +1,30 @@
+# Optional fallback runner (GitHub Actions)
+# By default this runs only on manual trigger so it won't consume private-repo
+# Actions minutes while Render Free is running. If your repo is PUBLIC and you
+# prefer GitHub Actions over Render, uncomment the `schedule` block below.
+name: PaperDesk Bot Tick
+
+on:
+  workflow_dispatch:
+  # schedule:
+  #   - cron: "*/5 * * * *"
+
+concurrency:
+  group: paperdesk-bot-tick
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run single live paper-trading cycle
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          BOT_DB_PATH: /tmp/paperbot.db
+        run: python3 -m bot.server --once

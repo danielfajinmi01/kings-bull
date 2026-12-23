@@ -1,0 +1,13 @@
+# Environment & secrets
+.env
+web/.env
+web/.env.local
+
+# Local runtime data & build artifacts
+data/
+__pycache__/
+*.pyc
+web/node_modules/
+web/dist/
+web/dev-dist/
+.DS_Store
