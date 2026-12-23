@@ -387,9 +387,12 @@ def make_handler(runner: BotRunner):
 def main() -> None:
     load_dotenv(ROOT_DIR / ".env")
 
-    default_host = os.environ.get("BOT_API_HOST") or (
-        "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1"
-    )
+    in_cloud = bool(os.environ.get("PORT") or os.environ.get("RENDER"))
+    env_host = (os.environ.get("BOT_API_HOST") or "").strip()
+    if in_cloud and env_host in ("", "127.0.0.1", "localhost"):
+        default_host = "0.0.0.0"
+    else:
+        default_host = env_host or "127.0.0.1"
     default_port = int(os.environ.get("PORT") or os.environ.get("BOT_API_PORT") or "8787")
 
     parser = argparse.ArgumentParser(description="Live Crypto Paper-Trading Bot Runner")

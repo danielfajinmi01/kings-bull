@@ -204,7 +204,12 @@ class PaperStore:
 
     def __init__(self, db_path: Path, supabase: Optional[SupabaseSync] = None):
         self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        except PermissionError:
+            self.db_path = Path("/tmp/paperbot.db")
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            print(f"[storage] Falling back to writable SQLite path: {self.db_path}", flush=True)
         self.supabase = supabase or SupabaseSync("", "")
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)

@@ -11,7 +11,9 @@ WORKDIR /app
 
 COPY bot/ ./bot/
 
-RUN useradd --create-home --shell /bin/sh appuser
+RUN useradd --create-home --shell /bin/sh appuser \
+    && mkdir -p /app/data \
+    && chown -R appuser:appuser /app
 USER appuser
 
 EXPOSE 10000
