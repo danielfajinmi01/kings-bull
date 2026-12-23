@@ -25,8 +25,14 @@ export function getSavedSupabaseConfig(): SupabaseRuntimeConfig {
   } catch {
     // ignore storage failures
   }
-  const envUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
-  const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+  const env = import.meta.env as Record<string, string | undefined>;
+  const envUrl = (env.VITE_SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+  const envKey = (
+    env.VITE_SUPABASE_ANON_KEY ||
+    env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
   return { url: envUrl, anonKey: envKey };
 }
 
@@ -194,8 +200,11 @@ export class PaperDataClient {
     }
 
     const res = await fetch(`${this.localBase}/api/state`, { cache: 'no-store' });
-    if (!res.ok) {
-      throw new Error(`Local bot engine unreachable (HTTP ${res.status}). Start it with: python3 -m bot.server`);
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      throw new Error(
+        'No local bot API at /api/state. Click "Connect Supabase" in the top bar (or set VITE_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_URL on Vercel).'
+      );
     }
     const json = (await res.json()) as {
       server: ServerMeta;
