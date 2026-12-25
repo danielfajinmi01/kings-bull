@@ -119,7 +119,8 @@ create index if not exists idx_commands_status on public.bot_commands (status, c
 -- Explicit table & sequence grants (required on newer Supabase projects)
 grant usage on schema public to anon, authenticated, service_role;
 grant select on public.market_ticks, public.bots, public.trades, public.equity_snapshots, public.bot_commands to anon, authenticated;
-grant insert on public.bot_commands to anon, authenticated;
+revoke insert on public.bot_commands from anon;
+grant insert on public.bot_commands to authenticated;
 grant usage, select on all sequences in schema public to anon, authenticated;
 grant all on all tables in schema public to service_role;
 grant all on all sequences in schema public to service_role;
@@ -151,8 +152,9 @@ create policy "Public read bot_commands" on public.bot_commands
   for select using (true);
 
 drop policy if exists "PWA enqueue bot_commands" on public.bot_commands;
-create policy "PWA enqueue bot_commands" on public.bot_commands
-  for insert with check (true);
+drop policy if exists "Authenticated owner enqueue bot_commands" on public.bot_commands;
+create policy "Authenticated owner enqueue bot_commands" on public.bot_commands
+  for insert to authenticated with check (auth.role() = 'authenticated');
 
 -- ============================================================================
 -- Enable Supabase Realtime so the PWA updates live without polling

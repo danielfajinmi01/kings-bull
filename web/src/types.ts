@@ -123,3 +123,9 @@ export interface SupabaseRuntimeConfig {
   url: string;
   anonKey: string;
 }
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  rememberUntil: number | null;
+}

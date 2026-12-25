@@ -1021,6 +1021,63 @@ tr:hover td {
   background: var(--gold-soft);
 }
 
+.checkbox-row {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  cursor: pointer;
+}
+
+.checkbox-row input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--gold);
+  flex-shrink: 0;
+}
+
+.checkbox-hint {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.lock-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.lock-bar-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.owner-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 6px;
+  color: var(--green);
+  border: 1px solid rgba(14, 203, 129, 0.3);
+  background: rgba(14, 203, 129, 0.08);
+}
+
 .footer-note {
   text-align: center;
   font-size: 0.74rem;

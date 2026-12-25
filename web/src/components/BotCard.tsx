@@ -1,4 +1,4 @@
-import { Info, Pause, Play, RotateCcw, Trash2 } from 'lucide-react';
+import { Info, Lock, Pause, Play, RotateCcw, Trash2 } from 'lucide-react';
 import { Bot } from '../types';
 import {
   formatPct,
@@ -12,10 +12,12 @@ import {
 interface Props {
   bot: Bot;
   busy: boolean;
+  canControl: boolean;
   onAction: (botId: string, action: 'pause' | 'resume' | 'reset' | 'delete') => void;
+  onRequireAuth: () => void;
 }
 
-export function BotCard({ bot, busy, onAction }: Props) {
+export function BotCard({ bot, busy, canControl, onAction, onRequireAuth }: Props) {
   const isBench = bot.strategy === 'buy_hold';
   const hasPos = bot.base_qty > 0;
   const pnlPos = bot.net_pnl >= 0;
@@ -164,58 +166,71 @@ export function BotCard({ bot, busy, onAction }: Props) {
 
       {/* Controls */}
       <div className="bot-actions">
-        <div style={{ display: 'flex', gap: 6 }}>
-          {bot.status === 'running' ? (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={busy}
-              onClick={() => onAction(bot.id, 'pause')}
-            >
-              <Pause size={13} /> Pause
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-sm btn-green"
-              disabled={busy}
-              onClick={() => onAction(bot.id, 'resume')}
-            >
-              <Play size={13} /> Resume
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={busy}
-            onClick={() => {
-              if (
-                window.confirm(
-                  `Reset "${bot.name}" back to ${formatUsd(bot.starting_capital)} cash and clear its trade history?`
-                )
-              ) {
-                onAction(bot.id, 'reset');
-              }
-            }}
-          >
-            <RotateCcw size={13} /> Reset
-          </button>
-        </div>
+        {canControl ? (
+          <>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {bot.status === 'running' ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy}
+                  onClick={() => onAction(bot.id, 'pause')}
+                >
+                  <Pause size={13} /> Pause
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-green"
+                  disabled={busy}
+                  onClick={() => onAction(bot.id, 'resume')}
+                >
+                  <Play size={13} /> Resume
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Reset "${bot.name}" back to ${formatUsd(bot.starting_capital)} cash and clear its trade history?`
+                    )
+                  ) {
+                    onAction(bot.id, 'reset');
+                  }
+                }}
+              >
+                <RotateCcw size={13} /> Reset
+              </button>
+            </div>
 
-        {!isBench && (
-          <button
-            type="button"
-            className="btn btn-sm btn-danger"
-            disabled={busy}
-            title="Delete bot"
-            onClick={() => {
-              if (window.confirm(`Delete "${bot.name}" and its simulated history?`)) {
-                onAction(bot.id, 'delete');
-              }
-            }}
-          >
-            <Trash2 size={13} />
-          </button>
+            {!isBench && (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={busy}
+                title="Delete bot"
+                onClick={() => {
+                  if (window.confirm(`Delete "${bot.name}" and its simulated history?`)) {
+                    onAction(bot.id, 'delete');
+                  }
+                }}
+              >
+                <Trash2 size={13} />
+              </button>
+            )}
+          </>
+        ) : (
+          <div className="lock-bar">
+            <span className="lock-bar-label">
+              <Lock size={13} /> View-only mode
+            </span>
+            <button type="button" className="btn btn-sm" onClick={onRequireAuth}>
+              Owner Login
+            </button>
+          </div>
         )}
       </div>
     </article>

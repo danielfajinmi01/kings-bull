@@ -4,11 +4,15 @@ import {
   CandlestickChart,
   Database,
   Download,
+  Lock,
+  LogOut,
   Plus,
   RefreshCw,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   AppState,
+  AuthUser,
   CreateBotInput,
   SupabaseRuntimeConfig,
 } from './types';
@@ -27,6 +31,7 @@ import { BotCard } from './components/BotCard';
 import { TradeLedger } from './components/TradeLedger';
 import { CreateBotModal } from './components/CreateBotModal';
 import { SupabaseModal } from './components/SupabaseModal';
+import { AuthModal } from './components/AuthModal';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -58,10 +63,14 @@ export function App() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [showAuth, setShowAuth] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [showSupabase, setShowSupabase] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const canControl = client.mode === 'local' || authUser !== null;
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -105,6 +114,20 @@ export function App() {
     },
     [client]
   );
+
+  useEffect(() => {
+    let active = true;
+    void client.getAuthUser().then((user) => {
+      if (active) setAuthUser(user);
+    });
+    const unsubAuth = client.onAuthStateChange((user) => {
+      if (active) setAuthUser(user);
+    });
+    return () => {
+      active = false;
+      unsubAuth();
+    };
+  }, [client]);
 
   useEffect(() => {
     let cancelled = false;
@@ -163,10 +186,30 @@ export function App() {
     setInstallEvent(null);
   };
 
+  const handleSignIn = async (email: string, password: string, remember60Days: boolean) => {
+    const user = await client.signIn(email, password, remember60Days);
+    setAuthUser(user);
+    notify(
+      remember60Days
+        ? `Signed in as ${user.email} (remembered on this device for 60 days).`
+        : `Signed in as ${user.email} for this browser session.`
+    );
+  };
+
+  const handleSignOut = async () => {
+    await client.signOut();
+    setAuthUser(null);
+    notify('Signed out — dashboard switched back to view-only mode.');
+  };
+
   const handleBotAction = async (
     botId: string,
     action: 'pause' | 'resume' | 'reset' | 'delete'
   ) => {
+    if (!canControl) {
+      setShowAuth(true);
+      return;
+    }
     setBusyId(botId);
     try {
       await client.sendBotAction(botId, action);
@@ -202,6 +245,7 @@ export function App() {
   const handleDisconnectSupabase = () => {
     clearSupabaseConfig();
     setSupaCfg({ url: '', anonKey: '' });
+    setAuthUser(null);
     notify('Switched to Local Engine mode.');
   };
 
@@ -219,6 +263,12 @@ export function App() {
     : engineLive
     ? 'Bot Engine Live'
     : 'Bot Engine Paused';
+
+  const ownerExpiryTitle = authUser?.rememberUntil
+    ? `Signed in as ${authUser.email} · remembered until ${new Date(authUser.rememberUntil).toLocaleDateString()}`
+    : authUser
+    ? `Signed in as ${authUser.email} (current session)`
+    : '';
 
   return (
     <div className="app-shell">
@@ -292,13 +342,41 @@ export function App() {
             <RefreshCw size={14} />
           </button>
 
-          <button
-            type="button"
-            className="btn btn-gold"
-            onClick={() => setShowCreate(true)}
-          >
-            <Plus size={15} /> New Bot
-          </button>
+          {client.mode === 'supabase' && !authUser ? (
+            <button
+              type="button"
+              className="btn btn-gold"
+              onClick={() => setShowAuth(true)}
+            >
+              <Lock size={14} /> Owner Login
+            </button>
+          ) : (
+            <>
+              {authUser && (
+                <>
+                  <span className="owner-chip" title={ownerExpiryTitle}>
+                    <ShieldCheck size={14} /> Owner
+                  </span>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void handleSignOut()}
+                    title={`Sign out (${authUser.email})`}
+                    aria-label="Sign out"
+                  >
+                    <LogOut size={14} />
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="btn btn-gold"
+                onClick={() => setShowCreate(true)}
+              >
+                <Plus size={15} /> New Bot
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -359,7 +437,9 @@ export function App() {
                   key={bot.id}
                   bot={bot}
                   busy={busyId === bot.id}
+                  canControl={canControl}
                   onAction={handleBotAction}
+                  onRequireAuth={() => setShowAuth(true)}
                 />
               ))}
             </div>
@@ -375,12 +455,20 @@ export function App() {
             <div>
               <h2 className="panel-title">All Paper Trading Bots ({state.bots.length})</h2>
               <p className="panel-sub">
-                Pause, resume, reset balances, or launch a custom $1,000 paper bot anytime.
+                {canControl
+                  ? 'Pause, resume, reset balances, or launch a custom $1,000 paper bot anytime.'
+                  : 'Public view-only mode — sign in as owner to manage or create bots.'}
               </p>
             </div>
-            <button type="button" className="btn btn-gold" onClick={() => setShowCreate(true)}>
-              <Plus size={15} /> Create Bot
-            </button>
+            {canControl ? (
+              <button type="button" className="btn btn-gold" onClick={() => setShowCreate(true)}>
+                <Plus size={15} /> Create Bot
+              </button>
+            ) : (
+              <button type="button" className="btn btn-gold" onClick={() => setShowAuth(true)}>
+                <Lock size={14} /> Owner Login
+              </button>
+            )}
           </div>
           <div className="bots-grid">
             {state.bots.map((bot) => (
@@ -388,7 +476,9 @@ export function App() {
                 key={bot.id}
                 bot={bot}
                 busy={busyId === bot.id}
+                canControl={canControl}
                 onAction={handleBotAction}
+                onRequireAuth={() => setShowAuth(true)}
               />
             ))}
           </div>
@@ -404,7 +494,11 @@ export function App() {
         realistic fees, stop-loss &amp; take-profit rules.
       </footer>
 
-      {showCreate && (
+      {showAuth && (
+        <AuthModal onClose={() => setShowAuth(false)} onSignIn={handleSignIn} />
+      )}
+
+      {showCreate && canControl && (
         <CreateBotModal onClose={() => setShowCreate(false)} onCreate={handleCreateBot} />
       )}
 

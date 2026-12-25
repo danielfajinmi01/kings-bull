@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
+  AuthUser,
   Bot,
   ConnectionMode,
   CreateBotInput,
@@ -12,6 +13,71 @@ import {
 import { num } from './format';
 
 const STORAGE_KEY = 'paperdesk_supabase_config_v1';
+const AUTH_REMEMBER_KEY = 'paperdesk_auth_remember_v1';
+const AUTH_EXPIRES_KEY = 'paperdesk_auth_expires_at_v1';
+const SIXTY_DAYS_MS = 60 * 24 * 60 * 60 * 1000;
+
+function getRememberMode(): '60d' | 'session' {
+  try {
+    return localStorage.getItem(AUTH_REMEMBER_KEY) === 'session' ? 'session' : '60d';
+  } catch {
+    return '60d';
+  }
+}
+
+function getRememberExpiry(): number | null {
+  try {
+    const raw = localStorage.getItem(AUTH_EXPIRES_KEY);
+    if (!raw) return null;
+    const ts = Number(raw);
+    return Number.isFinite(ts) ? ts : null;
+  } catch {
+    return null;
+  }
+}
+
+function isRememberWindowExpired(): boolean {
+  const exp = getRememberExpiry();
+  return exp !== null && Date.now() > exp;
+}
+
+const hybridAuthStorage = {
+  getItem(key: string): string | null {
+    try {
+      if (isRememberWindowExpired()) {
+        localStorage.removeItem(key);
+        localStorage.removeItem(AUTH_EXPIRES_KEY);
+        localStorage.removeItem(AUTH_REMEMBER_KEY);
+        sessionStorage.removeItem(key);
+        return null;
+      }
+      return sessionStorage.getItem(key) ?? localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  setItem(key: string, value: string): void {
+    try {
+      if (getRememberMode() === 'session') {
+        sessionStorage.setItem(key, value);
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, value);
+        sessionStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage quota / private mode failures
+    }
+  },
+  removeItem(key: string): void {
+    try {
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  },
+};
 
 export function getSavedSupabaseConfig(): SupabaseRuntimeConfig {
   try {
@@ -157,10 +223,92 @@ export class PaperDataClient {
     if (supabaseCfg.url && supabaseCfg.anonKey) {
       this.mode = 'supabase';
       this.supabase = createClient(supabaseCfg.url, supabaseCfg.anonKey, {
-        auth: { persistSession: false },
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
+          detectSessionInUrl: true,
+          storage: hybridAuthStorage,
+        },
       });
     } else {
       this.mode = 'local';
+    }
+  }
+
+  async getAuthUser(): Promise<AuthUser | null> {
+    if (this.mode !== 'supabase' || !this.supabase) return null;
+    if (isRememberWindowExpired()) {
+      await this.signOut();
+      return null;
+    }
+    const { data, error } = await this.supabase.auth.getSession();
+    if (error || !data.session?.user) return null;
+    return {
+      id: data.session.user.id,
+      email: data.session.user.email || 'Owner',
+      rememberUntil: getRememberExpiry(),
+    };
+  }
+
+  onAuthStateChange(onChange: (user: AuthUser | null) => void): () => void {
+    if (this.mode !== 'supabase' || !this.supabase) {
+      return () => {};
+    }
+    const { data } = this.supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session?.user || isRememberWindowExpired()) {
+        onChange(null);
+        return;
+      }
+      onChange({
+        id: session.user.id,
+        email: session.user.email || 'Owner',
+        rememberUntil: getRememberExpiry(),
+      });
+    });
+    return () => {
+      data.subscription.unsubscribe();
+    };
+  }
+
+  async signIn(email: string, password: string, remember60Days = true): Promise<AuthUser> {
+    if (this.mode !== 'supabase' || !this.supabase) {
+      throw new Error('Supabase connection is required for Owner Login.');
+    }
+    const rememberUntil = remember60Days ? Date.now() + SIXTY_DAYS_MS : null;
+    try {
+      localStorage.setItem(AUTH_REMEMBER_KEY, remember60Days ? '60d' : 'session');
+      if (rememberUntil !== null) {
+        localStorage.setItem(AUTH_EXPIRES_KEY, String(rememberUntil));
+      } else {
+        localStorage.removeItem(AUTH_EXPIRES_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    const { data, error } = await this.supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
+    if (error || !data.user) {
+      throw new Error(error?.message || 'Invalid email or password');
+    }
+    return {
+      id: data.user.id,
+      email: data.user.email || email,
+      rememberUntil,
+    };
+  }
+
+  async signOut(): Promise<void> {
+    try {
+      localStorage.removeItem(AUTH_EXPIRES_KEY);
+      localStorage.removeItem(AUTH_REMEMBER_KEY);
+    } catch {
+      // ignore
+    }
+    if (this.supabase) {
+      await this.supabase.auth.signOut();
     }
   }
 
@@ -255,12 +403,21 @@ export class PaperDataClient {
 
   async sendBotAction(botId: string, action: 'pause' | 'resume' | 'reset' | 'delete'): Promise<void> {
     if (this.mode === 'supabase' && this.supabase) {
+      const user = await this.getAuthUser();
+      if (!user) {
+        throw new Error('Owner login required to manage bots.');
+      }
       const { error } = await this.supabase.from('bot_commands').insert({
         action,
         bot_id: botId,
         payload: {},
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        if (error.code === '42501' || /row-level security|permission/i.test(error.message)) {
+          throw new Error('Not authorized to control bots. Sign in with the owner account.');
+        }
+        throw new Error(error.message);
+      }
       return;
     }
 
@@ -280,11 +437,20 @@ export class PaperDataClient {
 
   async createBot(input: CreateBotInput): Promise<void> {
     if (this.mode === 'supabase' && this.supabase) {
+      const user = await this.getAuthUser();
+      if (!user) {
+        throw new Error('Owner login required to create bots.');
+      }
       const { error } = await this.supabase.from('bot_commands').insert({
         action: 'create',
         payload: input,
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        if (error.code === '42501' || /row-level security|permission/i.test(error.message)) {
+          throw new Error('Not authorized to create bots. Sign in with the owner account.');
+        }
+        throw new Error(error.message);
+      }
       return;
     }
 

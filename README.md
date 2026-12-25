@@ -28,6 +28,10 @@ Installable PWA on Vercel (web/)
    - **Project URL** (`https://<id>.supabase.co`)
    - **Publishable / Anon key** (`sb_publishable_...`) → safe for the PWA (`web/`)
    - **Secret key** (`sb_secret_...`) → server-only for the Python bot (`bot/`)
+4. **Lock down bot controls (Owner Login):**
+   - In Supabase Dashboard → **Authentication → Sign In / Providers → Email**, disable **Allow new users to sign up** so strangers cannot register.
+   - In **Authentication → Users → Add user → Create new user**, create your own email + password (with **Auto Confirm User** checked).
+   - If upgrading an existing database, run [`supabase/enable_auth_rls.sql`](supabase/enable_auth_rls.sql) in **SQL Editor** so anonymous visitors can view the dashboard read-only while only your signed-in account can pause, reset, delete, or create bots (with 60-day device persistence).
 
 ---
 
