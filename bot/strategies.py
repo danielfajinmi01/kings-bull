@@ -73,6 +73,59 @@ def compute_atr(candles: List[Candle], period: int = 14) -> List[D]:
     return out
 
 
+def compute_adx(candles: List[Candle], period: int = 14) -> List[D]:
+    """Wilder's Average Directional Index (0-100): measures trend strength vs. sideways chop."""
+    if len(candles) <= period * 2:
+        return []
+    trs: List[D] = []
+    plus_dms: List[D] = []
+    minus_dms: List[D] = []
+    for i in range(1, len(candles)):
+        prev = candles[i - 1]
+        cur = candles[i]
+        tr = max(
+            cur.high - cur.low,
+            abs(cur.high - prev.close),
+            abs(cur.low - prev.close),
+        )
+        up_move = cur.high - prev.high
+        down_move = prev.low - cur.low
+        plus_dm = up_move if (up_move > down_move and up_move > 0) else D(0)
+        minus_dm = down_move if (down_move > up_move and down_move > 0) else D(0)
+        trs.append(tr)
+        plus_dms.append(plus_dm)
+        minus_dms.append(minus_dm)
+
+    sm_tr = sum(trs[:period], D(0))
+    sm_plus = sum(plus_dms[:period], D(0))
+    sm_minus = sum(minus_dms[:period], D(0))
+
+    dxs: List[D] = []
+    p = D(period)
+    for i in range(period, len(trs)):
+        if i > period:
+            sm_tr = sm_tr - (sm_tr / p) + trs[i]
+            sm_plus = sm_plus - (sm_plus / p) + plus_dms[i]
+            sm_minus = sm_minus - (sm_minus / p) + minus_dms[i]
+        if sm_tr <= 0:
+            dxs.append(D(0))
+            continue
+        plus_di = (sm_plus / sm_tr) * D("100")
+        minus_di = (sm_minus / sm_tr) * D("100")
+        denom = plus_di + minus_di
+        dxs.append((abs(plus_di - minus_di) / denom) * D("100") if denom > 0 else D(0))
+
+    if len(dxs) < period:
+        return []
+    adx = sum(dxs[:period], D(0)) / p
+    out = [adx]
+    p_minus_1 = D(period - 1)
+    for dx in dxs[period:]:
+        adx = (adx * p_minus_1 + dx) / p
+        out.append(adx)
+    return out
+
+
 def compute_rsi(closes: List[D], period: int = 14) -> List[D]:
     if len(closes) <= period:
         return []
@@ -106,11 +159,47 @@ def _fmt(val: D, places: str = "0.01") -> str:
     return str(val.quantize(D(places)))
 
 
+def _btc_leader_block_reason(
+    strategy: str,
+    product: str,
+    btc_candles: Optional[List[Candle]],
+) -> Optional[str]:
+    """Pause altcoin entries when Bitcoin (market leader) is actively dumping."""
+    if not btc_candles or product == "BTC-USD" or len(btc_candles) < 28:
+        return None
+    btc_closes = [c.close for c in btc_candles]
+    fast = compute_ema(btc_closes, 12)
+    slow = compute_ema(btc_closes, 26)
+    if len(fast) < 2 or len(slow) < 2 or slow[-1] <= 0:
+        return None
+    f_now, f_prev = fast[-1], fast[-2]
+    s_now = slow[-1]
+    spread_pct = ((f_now - s_now) / s_now) * D("100")
+    btc_close = btc_closes[-1]
+
+    # Sharp BTC selloff blocks all altcoin entries including dip buys
+    if spread_pct <= D("-0.90") and f_now < f_prev and btc_close < s_now * D("0.99"):
+        return f"BTC leader selloff ({_fmt(spread_pct)}% EMA spread); pausing {product} BUY"
+
+    # Moderate BTC downtrend blocks altcoin trend & breakout chases
+    if (
+        strategy in ("ema_crossover", "donchian_breakout")
+        and spread_pct <= D("-0.35")
+        and f_now < f_prev
+        and btc_close < s_now
+    ):
+        return f"BTC leader bearish ({_fmt(spread_pct)}% EMA spread); skipping {product} entry"
+
+    return None
+
+
 def evaluate_strategy(
     strategy: str,
     candles: List[Candle],
     has_position: bool,
     live_price: D,
+    product: str = "BTC-USD",
+    btc_candles: Optional[List[Candle]] = None,
 ) -> Signal:
     if strategy == "buy_hold":
         if not has_position:
@@ -127,9 +216,16 @@ def evaluate_strategy(
             f"Warming up candles ({len(candles)}/{meta['min_candles']})",
         )
 
+    if not has_position:
+        btc_block = _btc_leader_block_reason(strategy, product, btc_candles)
+        if btc_block:
+            return Signal("HOLD", btc_block)
+
     closes = [c.close for c in candles]
     latest = candles[-1]
     macro_ema = compute_ema(closes, 50) if len(closes) >= 55 else []
+    adx_series = compute_adx(candles, 14)
+    adx_now = adx_series[-1] if adx_series else None
 
     if strategy == "ema_crossover":
         fast = compute_ema(closes, 12)
@@ -145,24 +241,32 @@ def evaluate_strategy(
             if not macro_ema
             else (latest.close > macro_ema[-1] and macro_ema[-1] >= macro_ema[-3])
         )
+        trending_regime = True if adx_now is None else adx_now >= D("18")
 
         if not has_position:
             # Require a meaningful +0.25% EMA spread, rising momentum, close above fast EMA,
-            # and macro uptrend alignment to avoid paying fees on sideways micro-crosses.
+            # trending ADX regime, and macro uptrend alignment.
             if (
                 spread_pct >= D("0.25")
                 and rising
                 and latest.close >= f_now
                 and above_macro
+                and trending_regime
             ):
+                adx_note = f", ADX {_fmt(adx_now, '0.1')}" if adx_now is not None else ""
                 return Signal(
                     "BUY",
-                    f"Confirmed uptrend: EMA12 {_fmt(f_now)} > EMA26 {_fmt(s_now)} (+{_fmt(spread_pct)}% & rising)",
+                    f"Confirmed uptrend: EMA12 {_fmt(f_now)} > EMA26 {_fmt(s_now)} (+{_fmt(spread_pct)}% & rising{adx_note})",
                 )
             if not above_macro and macro_ema:
                 return Signal(
                     "HOLD",
                     f"Macro filter flat: close {_fmt(latest.close)} vs EMA50 {_fmt(macro_ema[-1])} (EMA spread {_fmt(spread_pct)}%)",
+                )
+            if not trending_regime and adx_now is not None:
+                return Signal(
+                    "HOLD",
+                    f"Sideways chop filter: ADX {_fmt(adx_now, '0.1')} < 18 (EMA spread {_fmt(spread_pct)}%)",
                 )
             return Signal(
                 "HOLD",
@@ -193,15 +297,37 @@ def evaluate_strategy(
             and latest.close < macro_ema[-1] * D("0.92")
             and (rsi_now - rsi_prev) < D("2.5")
         )
+        # Avoid stepping in front of a runaway high-ADX downtrend waterfall
+        fast_ema = compute_ema(closes, 12)
+        slow_ema = compute_ema(closes, 26)
+        waterfall_downtrend = (
+            adx_now is not None
+            and adx_now > D("42")
+            and bool(fast_ema)
+            and bool(slow_ema)
+            and fast_ema[-1] < slow_ema[-1]
+            and latest.close < slow_ema[-1]
+        )
 
         if not has_position:
             # Require oversold condition AND actual upward turn on a non-red candle
             # (never blindly catch a falling knife while RSI is still dropping).
             oversold_zone = rsi_prev < D("32") or rsi_now < D("32")
-            if oversold_zone and turning_up and bullish_bar and not deep_crash:
+            if (
+                oversold_zone
+                and turning_up
+                and bullish_bar
+                and not deep_crash
+                and not waterfall_downtrend
+            ):
                 return Signal(
                     "BUY",
                     f"Confirmed oversold bounce: RSI(14)={_fmt(rsi_now)} up from {_fmt(rsi_prev)}",
+                )
+            if waterfall_downtrend and adx_now is not None:
+                return Signal(
+                    "HOLD",
+                    f"Skipping steep downtrend waterfall: ADX {_fmt(adx_now, '0.1')} > 42 (RSI {_fmt(rsi_now)})",
                 )
             if deep_crash:
                 return Signal(
@@ -230,21 +356,54 @@ def evaluate_strategy(
         high_20 = max(c.high for c in prior_20)
         low_10 = min(c.low for c in prior_10)
         above_macro = True if not macro_ema else (latest.close > macro_ema[-1])
+        trending_regime = True if adx_now is None else adx_now >= D("18")
+
+        # Require real volume expansion when historical candles carry varying volume data
+        prior_vols = [c.volume for c in prior_20]
+        avg_vol = sum(prior_vols, D(0)) / D(len(prior_vols)) if prior_vols else D(0)
+        has_real_volume = avg_vol > 0 and len(set(prior_vols)) > 1
+        vol_ratio = (latest.volume / avg_vol) if avg_vol > 0 else D("1")
+        breakout_margin_pct = (
+            ((latest.close - high_20) / high_20) * D("100") if high_20 > 0 else D(0)
+        )
+        volume_confirmed = (
+            not has_real_volume
+            or vol_ratio >= D("1.25")
+            or (vol_ratio >= D("1.05") and breakout_margin_pct >= D("0.60"))
+        )
 
         if not has_position:
-            # Require a closed bullish breakout at least 0.15% above the 20-bar high
-            # (eliminates intrabar wick fakeouts).
+            # Require a closed bullish breakout at least 0.15% above the 20-bar high,
+            # above macro trend, with trend strength (ADX) and volume confirmation.
             breakout_level = high_20 * D("1.0015")
-            if latest.close > breakout_level and latest.close >= latest.open and above_macro:
+            if (
+                latest.close > breakout_level
+                and latest.close >= latest.open
+                and above_macro
+                and trending_regime
+                and volume_confirmed
+            ):
+                vol_note = f", vol {_fmt(vol_ratio)}x" if has_real_volume else ""
+                adx_note = f", ADX {_fmt(adx_now, '0.1')}" if adx_now is not None else ""
                 return Signal(
                     "BUY",
-                    f"Confirmed close breakout above 20-bar high {_fmt(high_20)} (close {_fmt(latest.close)})",
+                    f"Confirmed close breakout above 20-bar high {_fmt(high_20)} (close {_fmt(latest.close)}{vol_note}{adx_note})",
                 )
             dist = ((high_20 - live_price) / high_20) * D("100") if high_20 > 0 else D(0)
             if not above_macro and macro_ema:
                 return Signal(
                     "HOLD",
                     f"Downtrend filter active: close {_fmt(latest.close)} < EMA50 {_fmt(macro_ema[-1])}",
+                )
+            if latest.close > breakout_level and not volume_confirmed:
+                return Signal(
+                    "HOLD",
+                    f"Low-volume breakout skipped: vol {_fmt(vol_ratio)}x < 1.25x avg above {_fmt(high_20)}",
+                )
+            if not trending_regime and adx_now is not None:
+                return Signal(
+                    "HOLD",
+                    f"Choppy range filter: ADX {_fmt(adx_now, '0.1')} < 18 (20-bar high {_fmt(high_20)})",
                 )
             return Signal(
                 "HOLD",

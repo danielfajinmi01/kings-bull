@@ -192,19 +192,34 @@ class BotRunner:
                     continue
 
                 candles = []
+                btc_candles = None
                 if bot.strategy != "buy_hold":
                     key = (bot.product, bot.timeframe_sec)
                     if key not in candle_cache:
                         try:
                             candle_cache[key] = self.feed.fetch_closed_candles(
-                                bot.product, granularity=bot.timeframe_sec, limit=120
+                                bot.product, granularity=bot.timeframe_sec, limit=250
                             )
                         except Exception as exc:
                             errors.append(f"{bot.product} candles: {exc}")
                             candle_cache[key] = []
                     candles = candle_cache[key]
 
-                updated_bot, trade = step_bot(bot, tick, candles)
+                    if bot.product != "BTC-USD":
+                        btc_key = ("BTC-USD", bot.timeframe_sec)
+                        if btc_key not in candle_cache:
+                            try:
+                                candle_cache[btc_key] = self.feed.fetch_closed_candles(
+                                    "BTC-USD", granularity=bot.timeframe_sec, limit=250
+                                )
+                            except Exception as exc:
+                                errors.append(f"BTC-USD leader candles: {exc}")
+                                candle_cache[btc_key] = []
+                        btc_candles = candle_cache[btc_key]
+
+                updated_bot, trade = step_bot(
+                    bot, tick, candles, btc_candles=btc_candles
+                )
                 self.store.save_bot(updated_bot)
 
                 last_snap = self._last_snapshot_ts.get(updated_bot.id, 0.0)

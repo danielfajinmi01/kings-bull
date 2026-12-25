@@ -7,8 +7,9 @@ from decimal import Decimal as D
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
+from .analogs import evaluate_historical_analogs
 from .market import Candle, Tick
-from .strategies import Signal, evaluate_strategy
+from .strategies import Signal, compute_atr, evaluate_strategy
 
 
 def _d(val: Any, default: str = "0") -> D:
@@ -366,11 +367,43 @@ def _execute_sell(
     )
 
 
+def _effective_risk_levels(
+    bot: BotState, candles: List[Candle]
+) -> Tuple[D, D, D, bool]:
+    """Compute volatility-aware (ATR) stop-loss, take-profit, and trailing-stop percentages.
+
+    Scales stops to the coin's recent 14-bar ATR when >= 55 closed candles are available,
+    clamped safely around the bot's configured limits so volatile coins (e.g. SOL) get
+    wider breathing room while calm coins (e.g. BTC) stay tightly protected.
+    """
+    sl = bot.stop_loss_pct
+    tp = bot.take_profit_pct
+    trail = bot.trailing_stop_pct
+    if len(candles) < 55 or bot.avg_entry_price <= 0:
+        return sl, tp, trail, False
+
+    atrs = compute_atr(candles, 14)
+    if not atrs or atrs[-1] <= 0:
+        return sl, tp, trail, False
+
+    atr_pct = atrs[-1] / bot.avg_entry_price
+    if sl > 0:
+        sl = min(max(atr_pct * D("2.2"), sl * D("0.85")), sl * D("1.40"))
+    if tp > 0:
+        tp = min(max(atr_pct * D("4.5"), tp * D("0.85")), tp * D("1.50"))
+        if sl > 0:
+            tp = max(tp, sl * D("1.6"))
+    if trail > 0:
+        trail = min(max(atr_pct * D("1.8"), trail * D("0.80")), trail * D("1.35"))
+    return sl, tp, trail, True
+
+
 def step_bot(
     bot: BotState,
     tick: Tick,
     candles: List[Candle],
     now: Optional[datetime] = None,
+    btc_candles: Optional[List[Candle]] = None,
 ) -> Tuple[BotState, Optional[TradeFill]]:
     """Advance a single paper bot by one live tick; returns (updated_bot, optional_trade)."""
     ts = _utc_now(now)
@@ -422,18 +455,20 @@ def step_bot(
     # same-candle re-entry on the next 10s poll cycle.
     post_exit_cooldown = max(int(bot.timeframe_sec), 60)
 
-    # 2. Tick-level position protection (Stop-Loss / Take-Profit / Trailing Stop)
+    # 2. Tick-level position protection (Volatility-Aware Stop-Loss / Take-Profit / Trailing Stop)
     if bot.base_qty > 0 and not is_benchmark:
         if tick.bid > bot.highest_since_entry:
             bot.highest_since_entry = tick.bid
 
-        stop_price = bot.avg_entry_price * (D(1) - bot.stop_loss_pct)
-        tp_price = bot.avg_entry_price * (D(1) + bot.take_profit_pct)
+        eff_sl, eff_tp, eff_trail, atr_scaled = _effective_risk_levels(bot, candles)
+        atr_tag = " ATR" if atr_scaled else ""
+        stop_price = bot.avg_entry_price * (D(1) - eff_sl)
+        tp_price = bot.avg_entry_price * (D(1) + eff_tp)
 
-        if bot.stop_loss_pct > 0 and tick.bid <= stop_price:
+        if eff_sl > 0 and tick.bid <= stop_price:
             reason = (
-                f"Stop-loss hit: bid {tick.bid.quantize(D('0.01'))} "
-                f"<= {stop_price.quantize(D('0.01'))} (-{(bot.stop_loss_pct * D(100)).quantize(D('0.1'))}%)"
+                f"Stop-loss hit{atr_tag}: bid {tick.bid.quantize(D('0.01'))} "
+                f"<= {stop_price.quantize(D('0.01'))} (-{(eff_sl * D(100)).quantize(D('0.1'))}%)"
             )
             sl_cd = max(bot.cooldown_sec, post_exit_cooldown) if bot.cooldown_sec > 0 else 0
             trade = _execute_sell(
@@ -443,10 +478,10 @@ def step_bot(
             bot.updated_at = ts.isoformat()
             return bot, trade
 
-        if bot.take_profit_pct > 0 and tick.bid >= tp_price:
+        if eff_tp > 0 and tick.bid >= tp_price:
             reason = (
-                f"Take-profit hit: bid {tick.bid.quantize(D('0.01'))} "
-                f">= {tp_price.quantize(D('0.01'))} (+{(bot.take_profit_pct * D(100)).quantize(D('0.1'))}%)"
+                f"Take-profit hit{atr_tag}: bid {tick.bid.quantize(D('0.01'))} "
+                f">= {tp_price.quantize(D('0.01'))} (+{(eff_tp * D(100)).quantize(D('0.1'))}%)"
             )
             trade = _execute_sell(
                 bot, tick, reason, ts, cooldown_override_sec=post_exit_cooldown
@@ -455,18 +490,18 @@ def step_bot(
             bot.updated_at = ts.isoformat()
             return bot, trade
 
-        if bot.trailing_stop_pct > 0:
+        if eff_trail > 0:
             # Activate trailing stop only once the resulting trail floor clears round-trip
             # fees & slippage so a trailing stop locks in net profit rather than a loss.
             round_trip_cost = (bot.fee_rate + bot.slippage_rate) * D(2)
             activation = bot.avg_entry_price * (
-                D(1) + bot.trailing_stop_pct + round_trip_cost + D("0.004")
+                D(1) + eff_trail + round_trip_cost + D("0.004")
             )
             if bot.highest_since_entry >= activation:
-                trail_floor = bot.highest_since_entry * (D(1) - bot.trailing_stop_pct)
+                trail_floor = bot.highest_since_entry * (D(1) - eff_trail)
                 if tick.bid <= trail_floor:
                     reason = (
-                        f"Trailing profit stop hit: bid {tick.bid.quantize(D('0.01'))} "
+                        f"Trailing profit stop hit{atr_tag}: bid {tick.bid.quantize(D('0.01'))} "
                         f"<= {trail_floor.quantize(D('0.01'))} from peak {bot.highest_since_entry.quantize(D('0.01'))}"
                     )
                     trade = _execute_sell(
@@ -482,6 +517,8 @@ def step_bot(
         candles=candles,
         has_position=bot.base_qty > 0,
         live_price=tick.price,
+        product=bot.product,
+        btc_candles=btc_candles,
     )
 
     if sig.action == "BUY" and bot.base_qty == 0:
@@ -494,7 +531,22 @@ def step_bot(
             )
         else:
             bot.cooldown_until = None
-            trade = _execute_buy(bot, tick, sig.reason, ts)
+            buy_reason = sig.reason
+            if not is_benchmark:
+                analog = evaluate_historical_analogs(
+                    candles,
+                    fee_rate=bot.fee_rate,
+                    slippage_rate=bot.slippage_rate,
+                )
+                if analog.active and not analog.allow_entry:
+                    bot.last_signal = "HOLD"
+                    bot.last_reason = f"Analog filter skipped BUY ({analog.summary})"
+                    _revalue(bot, tick)
+                    bot.updated_at = ts.isoformat()
+                    return bot, None
+                if analog.active and analog.summary:
+                    buy_reason = f"{sig.reason} | {analog.summary}"
+            trade = _execute_buy(bot, tick, buy_reason, ts)
     elif sig.action == "SELL" and bot.base_qty > 0:
         trade = _execute_sell(
             bot, tick, sig.reason, ts, cooldown_override_sec=post_exit_cooldown

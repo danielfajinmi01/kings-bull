@@ -128,7 +128,7 @@ def run_backtest(
 
     for i in range(start_idx, len(candles)):
         bar = candles[i]
-        history = candles[max(0, i - 120) : i]
+        history = candles[max(0, i - 250) : i]
         bars += 1
 
         # Simulate intrabar ticks in conservative order (open -> low -> high -> close)

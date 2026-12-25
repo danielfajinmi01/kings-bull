@@ -389,6 +389,213 @@ class BotEngineTests(unittest.TestCase):
         self.assertIn("BTC Trend Rider", report)
         self.assertIn("BTC Buy & Hold", report)
 
+    def test_donchian_volume_confirmation_filters_low_volume_fakeouts(self):
+        # 25 bars with varying normal volumes (~100-140) and a breakout bar
+        base = []
+        for i in range(25):
+            px = D("60") + D(str((i % 3) * 0.05))
+            vol = D(str(100 + (i % 5) * 10))
+            base.append(
+                Candle(
+                    ts=1700000000 + i * 3600,
+                    low=px * D("0.995"),
+                    high=px * D("1.003"),
+                    open=px,
+                    close=px,
+                    volume=vol,
+                )
+            )
+
+        # Weak volume (60 vs ~120 avg = 0.5x) small breakout (+0.3%) -> must be skipped
+        low_vol_bar = Candle(
+            ts=1700000000 + 25 * 3600,
+            low=D("60.1"),
+            high=D("60.6"),
+            open=D("60.15"),
+            close=D("60.50"),
+            volume=D("60"),
+        )
+        sig_weak = evaluate_strategy(
+            "donchian_breakout", base + [low_vol_bar], has_position=False, live_price=D("60.50")
+        )
+        self.assertEqual(sig_weak.action, "HOLD")
+        self.assertIn("Low-volume breakout", sig_weak.reason)
+
+        # Strong volume (240 vs ~120 avg = 2.0x) breakout -> must BUY
+        high_vol_bar = Candle(
+            ts=1700000000 + 25 * 3600,
+            low=D("60.1"),
+            high=D("60.6"),
+            open=D("60.15"),
+            close=D("60.50"),
+            volume=D("240"),
+        )
+        sig_strong = evaluate_strategy(
+            "donchian_breakout", base + [high_vol_bar], has_position=False, live_price=D("60.50")
+        )
+        self.assertEqual(sig_strong.action, "BUY")
+        self.assertIn("vol", sig_strong.reason)
+
+    def test_btc_leader_filter_blocks_altcoin_entries_when_btc_dumps(self):
+        # SOL breaking out cleanly while BTC is in a steep downtrend
+        sol_candles = make_candles([50] * 21 + [55])
+        btc_dump = make_candles([50000 - i * 250 for i in range(32)])
+
+        sig_blocked = evaluate_strategy(
+            "donchian_breakout",
+            sol_candles,
+            has_position=False,
+            live_price=D("55"),
+            product="SOL-USD",
+            btc_candles=btc_dump,
+        )
+        self.assertEqual(sig_blocked.action, "HOLD")
+        self.assertIn("BTC leader", sig_blocked.reason)
+
+        # Healthy rising BTC allows SOL breakout
+        btc_up = make_candles([45000 + i * 200 for i in range(32)])
+        sig_ok = evaluate_strategy(
+            "donchian_breakout",
+            sol_candles,
+            has_position=False,
+            live_price=D("55"),
+            product="SOL-USD",
+            btc_candles=btc_up,
+        )
+        self.assertEqual(sig_ok.action, "BUY")
+
+    def test_atr_volatility_aware_stops_scale_within_safe_bounds(self):
+        from bot.engine import _effective_risk_levels
+
+        bot = BotState(
+            id="atr-test",
+            name="ATR Test",
+            strategy="donchian_breakout",
+            product="SOL-USD",
+            stop_loss_pct=D("0.04"),
+            take_profit_pct=D("0.10"),
+            trailing_stop_pct=D("0.03"),
+            avg_entry_price=D("100"),
+        )
+        # High-volatility 60-bar candles (~3% bar range) -> widens SL up to cap
+        wild = [
+            Candle(
+                ts=1700000000 + i * 3600,
+                low=D("98.5"),
+                high=D("101.5"),
+                open=D("100"),
+                close=D("100"),
+                volume=D("100"),
+            )
+            for i in range(60)
+        ]
+        sl_w, tp_w, tr_w, scaled_w = _effective_risk_levels(bot, wild)
+        self.assertTrue(scaled_w)
+        self.assertGreater(sl_w, bot.stop_loss_pct)
+        self.assertLessEqual(sl_w, bot.stop_loss_pct * D("1.40"))
+        self.assertGreaterEqual(tp_w, sl_w * D("1.6"))
+        self.assertGreater(tr_w, bot.trailing_stop_pct)
+
+        # Calm 60-bar candles (~0.2% bar range) -> tightens down to lower clamp
+        calm = [
+            Candle(
+                ts=1700000000 + i * 3600,
+                low=D("99.9"),
+                high=D("100.1"),
+                open=D("100"),
+                close=D("100"),
+                volume=D("100"),
+            )
+            for i in range(60)
+        ]
+        sl_c, tp_c, tr_c, scaled_c = _effective_risk_levels(bot, calm)
+        self.assertTrue(scaled_c)
+        self.assertEqual(sl_c, bot.stop_loss_pct * D("0.85"))
+        self.assertLess(sl_c, sl_w)
+        self.assertLess(tr_c, tr_w)
+
+    def test_historical_analog_filter_scores_positive_and_blocks_negative_patterns(self):
+        from bot.analogs import evaluate_historical_analogs
+
+        # 1. Consistently rising trend -> past analogs all gained -> allow_entry=True
+        bull_candles = make_candles([100 + i * 0.8 for i in range(110)])
+        res_bull = evaluate_historical_analogs(bull_candles)
+        self.assertTrue(res_bull.active)
+        self.assertTrue(res_bull.allow_entry)
+        self.assertGreater(res_bull.win_rate_pct, D("80"))
+        self.assertGreater(res_bull.median_return_pct, D("0"))
+
+        # 2. Repeating bull-trap spikes (sharp pop followed by 6-bar dump) -> blocks entry!
+        trap_closes = []
+        base = 100.0
+        for cycle in range(12):
+            # flat base, sharp 2-bar spike, then 6-bar selloff
+            trap_closes.extend([base, base, base + 0.5, base + 2.5, base + 4.0])
+            trap_closes.extend([base + 2.5, base + 1.0, base - 0.5, base - 1.5, base - 2.0, base - 2.5])
+        # End right at the top of another spike (just like every prior trap!)
+        trap_closes.extend([base, base, base + 0.5, base + 2.5, base + 4.0])
+        trap_candles = make_candles(trap_closes)
+        res_trap = evaluate_historical_analogs(trap_candles)
+        self.assertTrue(res_trap.active)
+        self.assertFalse(res_trap.allow_entry)
+        self.assertLess(res_trap.median_return_pct, D("0"))
+
+        # 3. End-to-end step_bot verification: positive analog tags BUY reason
+        t0 = datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc)
+        bot_ok = BotState(
+            id="analog-ok",
+            name="Analog OK",
+            strategy="ema_crossover",
+            product="BTC-USD",
+            timeframe_sec=3600,
+        )
+        bot_ok, trade_ok = step_bot(bot_ok, make_tick("BTC-USD", "188", spread="0.2"), bull_candles, now=t0)
+        self.assertIsNotNone(trade_ok)
+        self.assertIn("Analog", trade_ok.reason)
+
+        # 4. End-to-end ADX chop filter blocks oscillating range breakout
+        bot_chop = BotState(
+            id="chop-trap",
+            name="Chop Trap",
+            strategy="donchian_breakout",
+            product="SOL-USD",
+            timeframe_sec=3600,
+        )
+        trap_break = trap_candles[:-1] + [
+            Candle(
+                ts=trap_candles[-1].ts,
+                low=D("103.0"),
+                high=D("105.0"),
+                open=D("103.2"),
+                close=D("104.8"),
+                volume=D("10"),
+            )
+        ]
+        bot_chop, chop_blocked = step_bot(
+            bot_chop, make_tick("SOL-USD", "104.8", spread="0.1"), trap_break, now=t0
+        )
+        self.assertIsNone(chop_blocked)
+        self.assertIn("ADX", bot_chop.last_reason)
+
+        # 5. End-to-end Analog gate blocks BUY even when a strategy emits BUY on a trap pattern
+        from unittest.mock import patch
+        from bot.strategies import Signal
+
+        bot_trap = BotState(
+            id="analog-trap",
+            name="Analog Trap",
+            strategy="donchian_breakout",
+            product="SOL-USD",
+            timeframe_sec=3600,
+        )
+        with patch("bot.engine.evaluate_strategy", return_value=Signal("BUY", "Mock breakout")):
+            bot_trap, trade_blocked = step_bot(
+                bot_trap, make_tick("SOL-USD", "104.0", spread="0.1"), trap_candles, now=t0
+            )
+        self.assertIsNone(trade_blocked)
+        self.assertEqual(bot_trap.last_signal, "HOLD")
+        self.assertIn("Analog filter skipped BUY", bot_trap.last_reason)
+
 
 if __name__ == "__main__":
     unittest.main()
