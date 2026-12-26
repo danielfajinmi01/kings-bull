@@ -110,6 +110,7 @@ def run_backtest(
     candles: List[Candle],
     spread_bps: D = D("4"),
     warmup: int = 55,
+    btc_candles: Optional[List[Candle]] = None,
 ) -> BacktestResult:
     """Replay exact step_bot() rules across closed historical candles without lookahead.
 
@@ -126,25 +127,43 @@ def run_backtest(
     trades: List[TradeFill] = []
     bars = 0
 
+    btc_ptr = 0
+    btc_len = len(btc_candles) if btc_candles else 0
+
     for i in range(start_idx, len(candles)):
         bar = candles[i]
         history = candles[max(0, i - 250) : i]
         bars += 1
 
-        # Simulate intrabar ticks in conservative order (open -> low -> high -> close)
-        # so stop-losses trigger before optimistic targets on the same bar.
-        if bot.base_qty > 0:
-            path = [bar.open, bar.low, bar.high, bar.close]
-        else:
-            path = [bar.open, bar.close]
+        btc_history: Optional[List[Candle]] = None
+        if btc_candles and bot.product != "BTC-USD":
+            while btc_ptr < btc_len and btc_candles[btc_ptr].ts < bar.ts:
+                btc_ptr += 1
+            if btc_ptr > 0:
+                btc_history = btc_candles[max(0, btc_ptr - 250) : btc_ptr]
 
-        for step_idx, px in enumerate(path):
-            tick_ts = datetime.fromtimestamp(bar.ts + step_idx, tz=timezone.utc)
-            tick = _make_bar_tick(bot.product, px, spread_bps, tick_ts)
-            # Only pass closed candles (history) to step_bot — zero lookahead
-            bot, fill = step_bot(bot, tick, history, now=tick_ts)
-            if fill is not None:
-                trades.append(fill)
+        # Always evaluate bar.open first with strictly closed prior history.
+        open_ts = datetime.fromtimestamp(bar.ts, tz=timezone.utc)
+        open_tick = _make_bar_tick(bot.product, bar.open, spread_bps, open_ts)
+        bot, fill = step_bot(
+            bot, open_tick, history, now=open_ts, btc_candles=btc_history
+        )
+        if fill is not None:
+            trades.append(fill)
+
+        # If holding a position (either carried in or just opened on bar.open),
+        # check intrabar low -> high -> close conservatively so stop-losses fire first.
+        if bot.base_qty > 0:
+            for step_idx, px in enumerate((bar.low, bar.high, bar.close), start=1):
+                tick_ts = datetime.fromtimestamp(bar.ts + step_idx, tz=timezone.utc)
+                tick = _make_bar_tick(bot.product, px, spread_bps, tick_ts)
+                bot, fill = step_bot(
+                    bot, tick, history, now=tick_ts, btc_candles=btc_history
+                )
+                if fill is not None:
+                    trades.append(fill)
+                if bot.base_qty == 0:
+                    break
 
     return BacktestResult(bot=bot, trades=trades, bars_evaluated=bars)
 

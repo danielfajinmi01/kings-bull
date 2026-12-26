@@ -596,6 +596,89 @@ class BotEngineTests(unittest.TestCase):
         self.assertEqual(bot_trap.last_signal, "HOLD")
         self.assertIn("Analog filter skipped BUY", bot_trap.last_reason)
 
+    def test_backtest_respects_btc_leader_and_research_windows(self):
+        from bot.backtest import run_backtest
+        from bot.research import download, evaluate, metrics
+
+        # Build 460 hourly bars: flat base then SOL breakout while BTC dumps vs rallies
+        sol_bars = []
+        btc_dump = []
+        btc_rally = []
+        for i in range(460):
+            ts = 1700000000 + i * 3600
+            sol_px = D("50") if i < 300 else D("50") + D(str((i - 299) * 0.6))
+            sol_bars.append(
+                Candle(
+                    ts=ts,
+                    low=sol_px * D("0.995"),
+                    high=sol_px * D("1.005"),
+                    open=sol_px,
+                    close=sol_px,
+                    volume=D("10"),
+                )
+            )
+            dump_px = D("60000") - D(str(i * 40))
+            btc_dump.append(
+                Candle(
+                    ts=ts,
+                    low=dump_px * D("0.995"),
+                    high=dump_px * D("1.005"),
+                    open=dump_px,
+                    close=dump_px,
+                    volume=D("10"),
+                )
+            )
+            rally_px = D("40000") + D(str(i * 40))
+            btc_rally.append(
+                Candle(
+                    ts=ts,
+                    low=rally_px * D("0.995"),
+                    high=rally_px * D("1.005"),
+                    open=rally_px,
+                    close=rally_px,
+                    volume=D("10"),
+                )
+            )
+
+        sol_bot = BotState(
+            id="sol-research-test",
+            name="SOL Test",
+            strategy="donchian_breakout",
+            product="SOL-USD",
+            timeframe_sec=3600,
+        )
+        res_blocked = run_backtest(sol_bot, sol_bars, warmup=250, btc_candles=btc_dump)
+        res_allowed = run_backtest(sol_bot, sol_bars, warmup=250, btc_candles=btc_rally)
+        self.assertEqual(len(res_blocked.trades), 0)
+        self.assertGreater(len(res_allowed.trades), 0)
+
+        # Multi-window evaluate across 2 windows (each >= 100 bars after 250 warmup)
+        window_results = evaluate(sol_bot, sol_bars, windows=2, btc_candles=btc_rally)
+        self.assertEqual(len(window_results), 2)
+        self.assertIn("%", metrics(window_results[0]))
+
+        # Download retries transient error once and drops malformed OHLC candle
+        class FlakyFeed:
+            def __init__(self):
+                self.calls = 0
+
+            def _get_json(self, path, params):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("HTTP 429 rate limit")
+                # Return one valid candle and one invalid candle (low > high)
+                return [
+                    [1700000000, 99, 101, 100, 100.5, 50],
+                    [1700003600, 105, 95, 100, 100, 50],
+                ]
+
+        from unittest.mock import patch
+
+        with patch("bot.research.time.sleep", return_value=None):
+            downloaded = download(FlakyFeed(), "BTC-USD", gran=3600, days=1, max_retries=2)
+        self.assertEqual(len(downloaded), 1)
+        self.assertEqual(downloaded[0].ts, 1700000000)
+
 
 if __name__ == "__main__":
     unittest.main()

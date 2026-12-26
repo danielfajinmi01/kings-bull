@@ -78,6 +78,9 @@ python3 -m unittest -v test_paper.py bot/test_bot.py
 
 # Compare strategies on live Coinbase historical candles (or offline with --candles-json)
 python3 -m bot.backtest --product BTC-USD --granularity 3600
+
+# Multi-year walk-forward backtest across consecutive windows (cached in data/history/)
+python3 -m bot.research --days 730
 ```
 
 ---
