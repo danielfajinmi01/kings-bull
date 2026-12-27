@@ -882,5 +882,73 @@ class TestTelegramAlerts(unittest.TestCase):
         self.assertIn("CIRCUIT BREAKER", joined)
 
 
+class TestResearchMonteCarlo(unittest.TestCase):
+    def test_monte_carlo_handles_empty_and_is_deterministic(self):
+        from bot.research import format_monte_carlo, monte_carlo
+
+        self.assertIsNone(monte_carlo([], 10000.0, iterations=100))
+        self.assertIn("not enough closed trades", format_monte_carlo("Empty Bot", None))
+
+        pnls = [150.0, -80.0, 200.0, -50.0, 120.0, -60.0, 90.0, -40.0, 110.0, -70.0]
+        a = monte_carlo(pnls, 10000.0, iterations=500, seed=7)
+        b = monte_carlo(pnls, 10000.0, iterations=500, seed=7)
+        self.assertIsNotNone(a)
+        self.assertEqual(a, b)
+        self.assertLessEqual(a.ret_p5, a.ret_p50)
+        self.assertLessEqual(a.ret_p50, a.ret_p95)
+        self.assertLessEqual(a.dd_p50, a.dd_p95)
+        self.assertLessEqual(a.dd_p95, a.dd_worst)
+        self.assertGreater(a.p_profit_pct, 50.0)
+        formatted = format_monte_carlo("Test Bot", a)
+        self.assertIn("P(>0)=", formatted)
+        self.assertIn("lossStreak95=", formatted)
+
+    def test_monte_carlo_flags_low_sample_and_losing_system(self):
+        from bot.research import format_monte_carlo, monte_carlo
+
+        pnls = [-100.0, -80.0, -50.0, 20.0]
+        summary = monte_carlo(pnls, 10000.0, iterations=400, seed=1)
+        self.assertIsNotNone(summary)
+        self.assertLess(summary.p_profit_pct, 5.0)
+        self.assertGreater(summary.dd_p95, 0.0)
+        self.assertIn("low sample: 4", format_monte_carlo("Small Bot", summary))
+
+    def test_fee_stress_monotonically_increases_fees(self):
+        from bot.research import run_fee_stress
+
+        bars = []
+        base_ts = 1700000000
+        for i in range(300):
+            px = D("100") + D(str(i)) * D("0.5")
+            bars.append(
+                Candle(
+                    ts=base_ts + i * 21600,
+                    low=px * D("0.99"),
+                    high=px * D("1.01"),
+                    open=px,
+                    close=px,
+                    volume=D("100"),
+                )
+            )
+        bot = BotState(
+            id="stress-test",
+            name="Stress Test",
+            strategy="buy_hold",
+            product="BTC-USD",
+            timeframe_sec=21600,
+            stop_loss_pct=D("0"),
+            take_profit_pct=D("0"),
+            trailing_stop_pct=D("0"),
+            max_daily_loss_pct=D("0"),
+        )
+        out = run_fee_stress(bot, bars)
+        self.assertEqual(len(out), 4)
+        costs = [r.bot.total_fees + r.bot.total_slippage for _, r in out]
+        self.assertGreater(costs[0], D("0"))
+        self.assertLess(costs[0], costs[1])
+        self.assertLess(costs[1], costs[2])
+        self.assertLess(costs[2], costs[3])
+
+
 if __name__ == "__main__":
     unittest.main()

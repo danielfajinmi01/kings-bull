@@ -2,6 +2,8 @@
 
     python3 -m bot.research --days 730
     python3 -m bot.research --days 730 --fee 0.006
+    python3 -m bot.research --days 730 --monte-carlo
+    python3 -m bot.research --days 730 --stress-fees
     python3 -m bot.research --days 180 --bot eth-rsi-reversion
 
 Downloads are cached in data/history/. Use --refresh to download again.
@@ -10,11 +12,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal as D
 from pathlib import Path
+import random
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .backtest import BacktestResult, run_backtest
 from .engine import BotState, default_bots
@@ -149,6 +153,155 @@ def evaluate(
     return results
 
 
+@dataclass(frozen=True)
+class MonteCarloSummary:
+    trades: int
+    iterations: int
+    actual_return_pct: float
+    actual_max_dd_pct: float
+    p_profit_pct: float
+    ret_p5: float
+    ret_p50: float
+    ret_p95: float
+    dd_p50: float
+    dd_p95: float
+    dd_worst: float
+    streak_p95: int
+
+
+FEE_SCENARIOS: Tuple[Tuple[str, D, D, D], ...] = (
+    ("Maker (0.10% + 1bp)", D("0.0010"), D("0.0001"), D("2")),
+    ("Paper (0.25% + 5bp)", D("0.0025"), D("0.0005"), D("4")),
+    ("Taker (0.40% + 8bp)", D("0.0040"), D("0.0008"), D("6")),
+    ("Retail (0.60% + 15bp)", D("0.0060"), D("0.0015"), D("10")),
+)
+
+
+def _percentile(sorted_vals: Sequence[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    idx = (len(sorted_vals) - 1) * (pct / 100.0)
+    lo = int(idx)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = idx - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def _path_stats(pnls: Sequence[float], start_cap: float) -> Tuple[float, float, int]:
+    equity = start_cap
+    peak = start_cap
+    max_dd = 0.0
+    cur_streak = 0
+    max_streak = 0
+    for pnl in pnls:
+        equity += pnl
+        if equity > peak:
+            peak = equity
+        if peak > 0:
+            dd = ((peak - equity) / peak) * 100.0
+            if dd > max_dd:
+                max_dd = dd
+        if pnl <= 0:
+            cur_streak += 1
+            if cur_streak > max_streak:
+                max_streak = cur_streak
+        else:
+            cur_streak = 0
+    ret_pct = ((equity - start_cap) / start_cap) * 100.0 if start_cap > 0 else 0.0
+    return ret_pct, max_dd, max_streak
+
+
+def monte_carlo(
+    trade_pnls: Sequence[float],
+    starting_capital: float,
+    iterations: int = 1000,
+    seed: int = 42,
+) -> Optional[MonteCarloSummary]:
+    """Bootstrap-resample closed trade P&Ls to estimate luck vs. edge and drawdown risk."""
+    pnls = list(trade_pnls)
+    n = len(pnls)
+    if n == 0 or starting_capital <= 0 or iterations <= 0:
+        return None
+
+    actual_ret, actual_dd, _ = _path_stats(pnls, starting_capital)
+    rng = random.Random(seed)
+    rets: List[float] = []
+    dds: List[float] = []
+    streaks: List[int] = []
+    profitable = 0
+
+    for _ in range(iterations):
+        sample = rng.choices(pnls, k=n)
+        ret_pct, max_dd, max_streak = _path_stats(sample, starting_capital)
+        rets.append(ret_pct)
+        dds.append(max_dd)
+        streaks.append(max_streak)
+        if ret_pct > 0:
+            profitable += 1
+
+    rets.sort()
+    dds.sort()
+    streaks.sort()
+    return MonteCarloSummary(
+        trades=n,
+        iterations=iterations,
+        actual_return_pct=actual_ret,
+        actual_max_dd_pct=actual_dd,
+        p_profit_pct=(profitable / iterations) * 100.0,
+        ret_p5=_percentile(rets, 5.0),
+        ret_p50=_percentile(rets, 50.0),
+        ret_p95=_percentile(rets, 95.0),
+        dd_p50=_percentile(dds, 50.0),
+        dd_p95=_percentile(dds, 95.0),
+        dd_worst=dds[-1],
+        streak_p95=int(round(_percentile([float(s) for s in streaks], 95.0))),
+    )
+
+
+def format_monte_carlo(name: str, summary: Optional[MonteCarloSummary]) -> str:
+    if summary is None:
+        return f"  {name:<26} not enough closed trades for Monte Carlo"
+    note = f" (low sample: {summary.trades})" if summary.trades < 10 else ""
+    return (
+        f"  {name:<26} trades={summary.trades:<3} "
+        f"P(>0)={summary.p_profit_pct:>5.1f}%  "
+        f"ret[5/50/95]={summary.ret_p5:>+6.2f}% / {summary.ret_p50:>+6.2f}% / {summary.ret_p95:>+6.2f}%  "
+        f"DD[50/95/max]={summary.dd_p50:>5.2f}% / {summary.dd_p95:>5.2f}% / {summary.dd_worst:>5.2f}%  "
+        f"lossStreak95={summary.streak_p95}{note}"
+    )
+
+
+def run_fee_stress(
+    template: BotState,
+    candles: List[Candle],
+    btc_candles: Optional[List[Candle]] = None,
+    scenarios: Sequence[Tuple[str, D, D, D]] = FEE_SCENARIOS,
+) -> List[Tuple[str, BacktestResult]]:
+    """Run the exact same bot across realistic maker/taker fee + slippage tiers."""
+    print(f"\nFee & Slippage Stress Test — {template.name} ({template.product}, {template.timeframe_sec}s)")
+    print(
+        f"{'Scenario':<24} {'Return':>9} {'MaxDD':>7} {'Closed':>6} "
+        f"{'Fees':>9} {'Slip':>9} {'PF':>6}"
+    )
+    out: List[Tuple[str, BacktestResult]] = []
+    for label, fee_rate, slippage_rate, spread_bps in scenarios:
+        cfg = BotState.from_record(template.to_record())
+        cfg.fee_rate = fee_rate
+        cfg.slippage_rate = slippage_rate
+        res = run_backtest(cfg, candles, spread_bps=spread_bps, warmup=HISTORY, btc_candles=btc_candles)
+        out.append((label, res))
+        pnls = [t.realized_pnl for t in res.trades if t.realized_pnl is not None]
+        wins = [p for p in pnls if p > 0]
+        losses = [-p for p in pnls if p <= 0]
+        pf = f"{sum(wins) / sum(losses):.2f}" if sum(losses) else "n/a"
+        print(
+            f"{label:<24} {res.bot.net_return_pct:>+8.2f}% {res.bot.max_drawdown_pct:>6.2f}% "
+            f"{len(pnls):>6} ${res.bot.total_fees:>8.2f} ${res.bot.total_slippage:>8.2f} {pf:>6}",
+            flush=True,
+        )
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Long-history backtest of the preset bots")
     parser.add_argument("--days", type=int, default=730)
@@ -156,6 +309,10 @@ def main() -> None:
     parser.add_argument("--fee", type=D, help="Override fee per side, e.g. 0.006")
     parser.add_argument("--bot", type=str, default="", help="Optional single bot ID filter")
     parser.add_argument("--refresh", action="store_true")
+    parser.add_argument("--monte-carlo", action="store_true", help="Run bootstrap Monte Carlo luck/drawdown test")
+    parser.add_argument("--iterations", type=int, default=1000, help="Monte Carlo iterations (default 1000)")
+    parser.add_argument("--seed", type=int, default=42, help="RNG seed for reproducible Monte Carlo runs")
+    parser.add_argument("--stress-fees", action="store_true", help="Compare maker/taker fee and slippage tiers")
     args = parser.parse_args()
 
     feed = CoinbaseFeed()
@@ -167,6 +324,9 @@ def main() -> None:
             loaded[key] = load(feed, product, gran, args.days, args.refresh)
         return loaded[key]
 
+    run_windows = not (args.monte_carlo or args.stress_fees) or args.windows != 4
+
+    mc_lines: List[str] = []
     for bot in default_bots():
         if args.bot and bot.id != args.bot:
             continue
@@ -180,7 +340,37 @@ def main() -> None:
             if bot.strategy != "buy_hold" and bot.product != "BTC-USD"
             else None
         )
-        evaluate(bot, candles, args.windows, btc_candles=btc_candles)
+        if run_windows:
+            evaluate(bot, candles, args.windows, btc_candles=btc_candles)
+        full_for_mc: Optional[BacktestResult] = None
+        if args.stress_fees:
+            stress_out = run_fee_stress(bot, candles, btc_candles=btc_candles)
+            for _label, sres in stress_out:
+                if (
+                    sres.bot.fee_rate == bot.fee_rate
+                    and sres.bot.slippage_rate == bot.slippage_rate
+                ):
+                    full_for_mc = sres
+                    break
+        if args.monte_carlo and bot.strategy != "buy_hold":
+            full = (
+                full_for_mc
+                if full_for_mc is not None
+                else run_backtest(bot, candles, warmup=HISTORY, btc_candles=btc_candles)
+            )
+            pnls = [float(t.realized_pnl) for t in full.trades if t.realized_pnl is not None]
+            summary = monte_carlo(
+                pnls,
+                starting_capital=float(bot.starting_capital),
+                iterations=args.iterations,
+                seed=args.seed,
+            )
+            mc_lines.append(format_monte_carlo(bot.name, summary))
+
+    if mc_lines:
+        print(f"\nMonte Carlo Bootstrap ({args.iterations} runs, seed={args.seed}, full {args.days}d closed trades)")
+        for line in mc_lines:
+            print(line)
 
 
 if __name__ == "__main__":

@@ -82,6 +82,9 @@ python3 -m bot.backtest --product BTC-USD --granularity 3600
 
 # Multi-year walk-forward backtest across consecutive windows (cached in data/history/)
 python3 -m bot.research --days 730
+
+# Monte Carlo bootstrap luck/drawdown test + maker/taker fee & slippage stress test
+python3 -m bot.research --days 730 --monte-carlo --stress-fees
 ```
 
 ---
