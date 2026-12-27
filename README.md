@@ -52,6 +52,7 @@ Installable PWA on Vercel (web/)
    - `SUPABASE_SECRET_KEY` = your Supabase Secret key (`sb_secret_...`)
 3. Deploy → verify `https://<your-render-app>.onrender.com/api/health` returns `"ok": true`.
 4. *(Keep awake 24/7 on Render Free)* Add a free 10-minute HTTP GET monitor at [cron-job.org](https://cron-job.org) pointing to `https://<your-render-app>.onrender.com/api/health`.
+5. *(Optional: Telegram trade & risk alerts)* In Telegram, message `@BotFather` → `/newbot` to get `TELEGRAM_BOT_TOKEN`, send one message to your new bot, then grab your numeric chat ID (e.g. via `@userinfobot`). Add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` to Render env vars and redeploy. Leave blank to keep alerts safely disabled.
 
 ---
 

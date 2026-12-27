@@ -16,3 +16,7 @@ services:
         value: "10"
       - key: BOT_SNAPSHOT_SECONDS
         value: "60"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false

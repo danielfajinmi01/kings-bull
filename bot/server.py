@@ -16,6 +16,7 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 import uuid
 
+from .alerts import TelegramNotifier
 from .engine import BotState, step_bot
 from .market import ALLOWED_GRANULARITIES, CoinbaseFeed, SUPPORTED_PRODUCTS, Tick
 from .storage import PaperStore, SupabaseSync, load_dotenv
@@ -104,15 +105,18 @@ class BotRunner:
         feed: CoinbaseFeed,
         poll_seconds: int = 10,
         snapshot_seconds: int = 60,
+        notifier: Optional[TelegramNotifier] = None,
     ):
         self.store = store
         self.feed = feed
+        self.notifier = notifier if notifier is not None else TelegramNotifier()
         self.poll_seconds = max(3, poll_seconds)
         self.snapshot_seconds = max(15, snapshot_seconds)
         self._cycle_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_snapshot_ts: Dict[str, float] = {}
+        self._consecutive_errors = 0
         self.last_cycle_at: Optional[str] = None
         self.last_cycle_error: Optional[str] = None
         self.cycle_count = 0
@@ -133,7 +137,13 @@ class BotRunner:
                 self.run_once()
             except Exception as exc:
                 self.last_cycle_error = str(exc)
+                self._consecutive_errors += 1
                 print(f"[bot] cycle error: {exc}", flush=True)
+                if self._consecutive_errors >= 6:
+                    self.notifier.notify_error(
+                        "cycle",
+                        f"{self._consecutive_errors} consecutive cycle failures: {exc}",
+                    )
             self._stop_event.wait(self.poll_seconds)
 
     def _process_supabase_commands(self) -> None:
@@ -217,6 +227,7 @@ class BotRunner:
                                 candle_cache[btc_key] = []
                         btc_candles = candle_cache[btc_key]
 
+                prev_status = bot.status
                 updated_bot, trade = step_bot(
                     bot, tick, candles, btc_candles=btc_candles
                 )
@@ -228,6 +239,7 @@ class BotRunner:
                     self.store.save_snapshot(updated_bot)
                     self._last_snapshot_ts[updated_bot.id] = now_mono
                     trades_fired += 1
+                    self.notifier.notify_trade(updated_bot, trade)
                     print(
                         f"[trade] {trade.side.upper()} {trade.product} | {trade.bot_name} "
                         f"| qty={trade.qty:.6f} @ ${trade.price:.2f} | {trade.reason}",
@@ -237,9 +249,21 @@ class BotRunner:
                     self.store.save_snapshot(updated_bot)
                     self._last_snapshot_ts[updated_bot.id] = now_mono
 
+                if prev_status != "circuit_breaker" and updated_bot.status == "circuit_breaker":
+                    self.notifier.notify_circuit_breaker(updated_bot)
+
             self.cycle_count += 1
             self.last_cycle_at = datetime.now(timezone.utc).isoformat()
             self.last_cycle_error = "; ".join(errors) if errors else None
+            if errors:
+                self._consecutive_errors += 1
+                if self._consecutive_errors >= 6:
+                    self.notifier.notify_error(
+                        "market_feed",
+                        f"{self._consecutive_errors} consecutive cycles with errors: {self.last_cycle_error}",
+                    )
+            else:
+                self._consecutive_errors = 0
             return {
                 "cycle": self.cycle_count,
                 "ticks": len(ticks),
@@ -288,6 +312,9 @@ class BotRunner:
                 "cycle_count": self.cycle_count,
                 "last_cycle_at": self.last_cycle_at,
                 "last_cycle_error": self.last_cycle_error,
+                "telegram_enabled": self.notifier.enabled,
+                "telegram_last_sent_at": self.notifier.last_sent_at,
+                "telegram_last_error": self.notifier.last_error,
                 "supported_products": list(SUPPORTED_PRODUCTS),
                 "strategies": STRATEGY_META,
             },
@@ -342,6 +369,9 @@ def make_handler(runner: BotRunner):
                         "supabase_enabled": runner.store.supabase.enabled,
                         "supabase_last_sync_at": runner.store.supabase.last_sync_at,
                         "supabase_last_error": runner.store.supabase.last_error,
+                        "telegram_enabled": runner.notifier.enabled,
+                        "telegram_last_sent_at": runner.notifier.last_sent_at,
+                        "telegram_last_error": runner.notifier.last_error,
                     },
                 )
                 return
@@ -435,6 +465,10 @@ def main() -> None:
             or ""
         ),
     )
+    notifier = TelegramNotifier(
+        bot_token=os.environ.get("TELEGRAM_BOT_TOKEN", ""),
+        chat_id=os.environ.get("TELEGRAM_CHAT_ID", ""),
+    )
     store = PaperStore(db_path=db_path, supabase=supabase)
     feed = CoinbaseFeed()
     runner = BotRunner(
@@ -442,6 +476,7 @@ def main() -> None:
         feed=feed,
         poll_seconds=args.poll,
         snapshot_seconds=args.snapshot,
+        notifier=notifier,
     )
 
     if args.once:
@@ -455,8 +490,11 @@ def main() -> None:
     server = ThreadingHTTPServer((args.host, args.port), make_handler(runner))
 
     mode = "Supabase Free + Local SQLite" if supabase.enabled else "Local SQLite (set SUPABASE_URL to sync)"
+    tg_mode = "enabled" if notifier.enabled else "disabled (set TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID)"
     print(f"[bot] Paper-Trading Engine running on http://{args.host}:{args.port}", flush=True)
-    print(f"[bot] Storage: {mode} | Poll: every {args.poll}s", flush=True)
+    print(f"[bot] Storage: {mode} | Poll: every {args.poll}s | Telegram: {tg_mode}", flush=True)
+    if notifier.enabled:
+        notifier.notify_startup(len(store.list_bots()), "Supabase+Local" if supabase.enabled else "Local")
 
     def handle_sig(signum, frame):
         print("\n[bot] Shutting down cleanly...", flush=True)

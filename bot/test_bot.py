@@ -720,5 +720,167 @@ class BotEngineTests(unittest.TestCase):
         self.assertEqual(downloaded[0].ts, 1700000000)
 
 
+class TestTelegramAlerts(unittest.TestCase):
+    def test_disabled_notifier_is_noop(self):
+        from bot.alerts import TelegramNotifier
+
+        notifier = TelegramNotifier()
+        self.assertFalse(notifier.enabled)
+        self.assertFalse(notifier.send_text("hello"))
+        self.assertFalse(notifier.notify_error("cycle", "boom"))
+
+    def test_format_buy_and_sell_escapes_html(self):
+        from bot.alerts import format_trade_message
+        from bot.engine import TradeFill
+
+        bot = BotState(
+            id="b1",
+            name="Alpha <Pro> & Co",
+            strategy="ema_crossover",
+            product="BTC-USD",
+            equity=D("10123.45"),
+            net_return_pct=D("1.23"),
+            wins=3,
+            losses=1,
+        )
+        buy = TradeFill(
+            id="t1",
+            bot_id=bot.id,
+            bot_name=bot.name,
+            product="BTC-USD",
+            side="buy",
+            qty=D("0.025"),
+            quote_amount=D("2500"),
+            price=D("99900.5"),
+            mid_price=D("99900"),
+            fee=D("6.25"),
+            slippage=D("1.25"),
+            realized_pnl=None,
+            reason="EMA12 > EMA26 & RSI < 70",
+            executed_at="2026-12-27T12:00:00+00:00",
+        )
+        msg_buy = format_trade_message(bot, buy)
+        self.assertIn("BUY BTC-USD", msg_buy)
+        self.assertIn("Alpha &lt;Pro&gt; &amp; Co", msg_buy)
+        self.assertIn("EMA12 &gt; EMA26 &amp; RSI &lt; 70", msg_buy)
+        self.assertIn("$99,900.50", msg_buy)
+
+        sell = TradeFill(
+            id="t2",
+            bot_id=bot.id,
+            bot_name=bot.name,
+            product="BTC-USD",
+            side="sell",
+            qty=D("0.025"),
+            quote_amount=D("2623.45"),
+            price=D("105200.0"),
+            mid_price=D("105200.0"),
+            fee=D("6.55"),
+            slippage=D("1.30"),
+            realized_pnl=D("123.45"),
+            reason="Take-profit hit",
+            executed_at="2026-12-28T12:00:00+00:00",
+        )
+        msg_sell = format_trade_message(bot, sell)
+        self.assertIn("SELL BTC-USD", msg_sell)
+        self.assertIn("+$123.45", msg_sell)
+        self.assertIn("3W / 1L", msg_sell)
+
+    def test_error_throttling_and_token_scrubbing(self):
+        from unittest.mock import patch
+        from bot.alerts import TelegramNotifier
+
+        sent = []
+        notifier = TelegramNotifier(sender=lambda text: (sent.append(text), True)[1])
+        self.assertTrue(notifier.notify_error("cycle", "err 1", background=False))
+        self.assertFalse(notifier.notify_error("cycle", "err 2", background=False))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("err 1", sent[0])
+
+        # Verify token never leaks into last_error
+        secret = "123456:TOP_SECRET_TOKEN"
+        real_notifier = TelegramNotifier(bot_token=secret, chat_id="999")
+        with patch(
+            "bot.alerts.urlopen",
+            side_effect=RuntimeError(f"failed https://api.telegram.org/bot{secret}/sendMessage"),
+        ):
+            ok = real_notifier.send_text("test", background=False)
+        self.assertFalse(ok)
+        self.assertIsNotNone(real_notifier.last_error)
+        self.assertNotIn(secret, real_notifier.last_error)
+        self.assertIn("***", real_notifier.last_error)
+
+    def test_bot_runner_sends_trade_and_circuit_breaker_alerts(self):
+        from datetime import datetime, timezone
+        from pathlib import Path
+        import tempfile
+        from bot.alerts import TelegramNotifier
+        from bot.server import BotRunner
+        from bot.storage import PaperStore, SupabaseSync
+
+        sent = []
+        notifier = TelegramNotifier(sender=lambda text: (sent.append(text), True)[1])
+
+        class StaticFeed:
+            def __init__(self, px: str):
+                self.px = D(px)
+
+            def fetch_tick(self, product: str):
+                return Tick(
+                    product=product,
+                    price=self.px,
+                    bid=self.px,
+                    ask=self.px,
+                    open_24h=None,
+                    change_24h_pct=None,
+                    volume_24h=None,
+                    updated_at=datetime.now(timezone.utc).isoformat(),
+                )
+
+            def fetch_closed_candles(self, product: str, granularity: int = 21600, limit: int = 250):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PaperStore(db_path=Path(tmp) / "t.db", supabase=SupabaseSync("", ""))
+            bot = BotState(
+                id="cb-test",
+                name="CB Test",
+                strategy="ema_crossover",
+                product="BTC-USD",
+                timeframe_sec=21600,
+                starting_capital=D("10000"),
+                cash=D("5000"),
+                base_qty=D("0.1"),
+                avg_entry_price=D("50000"),
+                equity=D("10000"),
+                peak_equity=D("10000"),
+                day_start_utc=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                day_start_equity=D("10000"),
+                max_daily_loss_pct=D("0.05"),
+            )
+            store.save_bot(bot)
+            # Drop BTC to 40,000 -> -10% equity drop trips daily loss circuit breaker & sells position
+            runner = BotRunner(
+                store=store,
+                feed=StaticFeed("40000"),
+                notifier=notifier,
+            )
+            res = runner.run_once()
+            self.assertEqual(res["trades_fired"], 1)
+            # Wait briefly for daemon alert threads
+            import time
+
+            for _ in range(20):
+                if len(sent) >= 2:
+                    break
+                time.sleep(0.02)
+            store.close()
+
+        self.assertGreaterEqual(len(sent), 2)
+        joined = "\n".join(sent)
+        self.assertIn("SELL BTC-USD", joined)
+        self.assertIn("CIRCUIT BREAKER", joined)
+
+
 if __name__ == "__main__":
     unittest.main()
