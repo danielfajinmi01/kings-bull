@@ -107,7 +107,7 @@ export function BotCard({ bot, busy, canControl, onAction, onRequireAuth }: Prop
             <span>Bought at {formatPrice(bot.avg_entry_price)}</span>
             <span>Now {formatPrice(bot.last_bid)}</span>
           </div>
-          {stopPrice != null && tpPrice != null && (
+          {stopPrice != null && tpPrice != null ? (
             <>
               <div className="range-bar">
                 <div className="range-marker" style={{ left: `${markerPct}%` }} />
@@ -120,7 +120,12 @@ export function BotCard({ bot, busy, canControl, onAction, onRequireAuth }: Prop
                 <span className="pos">Target {formatPrice(tpPrice)}</span>
               </div>
             </>
-          )}
+          ) : stopPrice != null ? (
+            <div className="row-between mono" style={{ fontSize: '0.71rem', marginTop: 4 }}>
+              <span className="neg">Stop-Loss {formatPrice(stopPrice)}</span>
+              <span className="muted">Exit: Trend / Channel Signal</span>
+            </div>
+          ) : null}
         </div>
       ) : (
         <div className="position-box flat">

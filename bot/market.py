@@ -16,7 +16,7 @@ BASE_URL = "https://api.exchange.coinbase.com"
 USER_AGENT = "PaperTradingBotPWA/2.0"
 
 SUPPORTED_PRODUCTS = ("BTC-USD", "ETH-USD", "SOL-USD", "AVAX-USD", "LINK-USD", "DOGE-USD")
-ALLOWED_GRANULARITIES = (60, 300, 900, 3600)
+ALLOWED_GRANULARITIES = (60, 300, 900, 3600, 21600, 86400)
 
 
 def build_ssl_context() -> ssl.SSLContext:

@@ -164,7 +164,7 @@ def _btc_leader_block_reason(
     product: str,
     btc_candles: Optional[List[Candle]],
 ) -> Optional[str]:
-    """Pause altcoin entries when Bitcoin (market leader) is actively dumping."""
+    """Pause altcoin entries when Bitcoin (market leader) is bearish or below its macro trend."""
     if not btc_candles or product == "BTC-USD" or len(btc_candles) < 28:
         return None
     btc_closes = [c.close for c in btc_candles]
@@ -176,6 +176,16 @@ def _btc_leader_block_reason(
     s_now = slow[-1]
     spread_pct = ((f_now - s_now) / s_now) * D("100")
     btc_close = btc_closes[-1]
+    btc_macro = compute_ema(btc_closes, 100) if len(btc_closes) >= 105 else []
+
+    if btc_macro:
+        m_now = btc_macro[-1]
+        if strategy == "donchian_breakout" and btc_close <= m_now:
+            return f"BTC leader below EMA100 ({_fmt(btc_close)} <= {_fmt(m_now)}); skipping {product} breakout"
+        if strategy == "ema_crossover" and f_now < s_now:
+            return f"BTC leader bearish ({_fmt(spread_pct)}% EMA spread); skipping {product} trend"
+        if strategy == "rsi_reversion" and btc_close < m_now * D("0.98"):
+            return f"BTC leader below macro trend ({_fmt(btc_close)} < EMA100 {_fmt(m_now)}); pausing {product} dip buy"
 
     # Sharp BTC selloff blocks all altcoin entries including dip buys
     if spread_pct <= D("-0.90") and f_now < f_prev and btc_close < s_now * D("0.99"):
@@ -223,7 +233,8 @@ def evaluate_strategy(
 
     closes = [c.close for c in candles]
     latest = candles[-1]
-    macro_ema = compute_ema(closes, 50) if len(closes) >= 55 else []
+    macro_period = 100 if len(closes) >= 105 else (50 if len(closes) >= 55 else 0)
+    macro_ema = compute_ema(closes, macro_period) if macro_period else []
     adx_series = compute_adx(candles, 14)
     adx_now = adx_series[-1] if adx_series else None
 
@@ -236,32 +247,39 @@ def evaluate_strategy(
         s_now = slow[-1]
         spread_pct = ((f_now - s_now) / s_now) * D("100") if s_now > 0 else D(0)
         rising = f_now > f_prev
+
+        # Triple-EMA macro stack: EMA12 > EMA26 > EMA100 and close > EMA100
         above_macro = (
             True
             if not macro_ema
-            else (latest.close > macro_ema[-1] and macro_ema[-1] >= macro_ema[-3])
+            else (s_now > macro_ema[-1] and latest.close > macro_ema[-1])
         )
-        trending_regime = True if adx_now is None else adx_now >= D("18")
+        # On full 100-bar macro stack, triple-EMA alignment already confirms trend;
+        # keep ADX >= 18 chop filter on shorter history windows.
+        trending_regime = (
+            True
+            if (macro_period == 100 or adx_now is None)
+            else adx_now >= D("18")
+        )
 
         if not has_position:
-            # Require a meaningful +0.25% EMA spread, rising momentum, close above fast EMA,
-            # trending ADX regime, and macro uptrend alignment.
             if (
-                spread_pct >= D("0.25")
+                spread_pct >= D("0.30")
                 and rising
                 and latest.close >= f_now
                 and above_macro
                 and trending_regime
             ):
+                macro_note = f", >EMA{macro_period}" if macro_period else ""
                 adx_note = f", ADX {_fmt(adx_now, '0.1')}" if adx_now is not None else ""
                 return Signal(
                     "BUY",
-                    f"Confirmed uptrend: EMA12 {_fmt(f_now)} > EMA26 {_fmt(s_now)} (+{_fmt(spread_pct)}% & rising{adx_note})",
+                    f"Confirmed uptrend: EMA12 {_fmt(f_now)} > EMA26 {_fmt(s_now)} (+{_fmt(spread_pct)}% & rising{macro_note}{adx_note})",
                 )
             if not above_macro and macro_ema:
                 return Signal(
                     "HOLD",
-                    f"Macro filter flat: close {_fmt(latest.close)} vs EMA50 {_fmt(macro_ema[-1])} (EMA spread {_fmt(spread_pct)}%)",
+                    f"Macro filter flat: EMA26 {_fmt(s_now)} / close {_fmt(latest.close)} vs EMA{macro_period} {_fmt(macro_ema[-1])}",
                 )
             if not trending_regime and adx_now is not None:
                 return Signal(
@@ -270,12 +288,10 @@ def evaluate_strategy(
                 )
             return Signal(
                 "HOLD",
-                f"Waiting for strong uptrend (>=+0.25%): EMA12 {_fmt(f_now)} vs EMA26 {_fmt(s_now)} ({_fmt(spread_pct)}%)",
+                f"Waiting for strong uptrend (>=+0.30%): EMA12 {_fmt(f_now)} vs EMA26 {_fmt(s_now)} ({_fmt(spread_pct)}%)",
             )
         else:
-            # Avoid exiting on micro-noise: require decisive bearish spread (-0.30%)
-            # with price closed below the slow EMA.
-            if spread_pct <= D("-0.30") and f_now < f_prev and latest.close < s_now:
+            if spread_pct <= D("-0.30") and latest.close < s_now:
                 return Signal(
                     "SELL",
                     f"Bearish reversal: EMA12 {_fmt(f_now)} < EMA26 {_fmt(s_now)} ({_fmt(spread_pct)}%)",
@@ -292,14 +308,56 @@ def evaluate_strategy(
         rsi_now, rsi_prev = rsis[-1], rsis[-2]
         turning_up = rsi_now > rsi_prev
         bullish_bar = latest.close >= latest.open
+        fast_ema = compute_ema(closes, 12)
+        slow_ema = compute_ema(closes, 26)
+
+        # Full 100-bar macro mode: buy healthy pullbacks (RSI < 44 turning up) ONLY inside
+        # a confirmed multi-week uptrend (EMA26 > EMA100) so we never catch bear-market knives.
+        if macro_period == 100 and macro_ema and slow_ema and fast_ema:
+            m_now = macro_ema[-1]
+            in_macro_uptrend = slow_ema[-1] > m_now and latest.close > m_now * D("0.99")
+            if not has_position:
+                if (
+                    in_macro_uptrend
+                    and (rsi_prev < D("44") or rsi_now < D("44"))
+                    and turning_up
+                    and bullish_bar
+                ):
+                    return Signal(
+                        "BUY",
+                        f"Uptrend pullback bounce: RSI(14)={_fmt(rsi_now)} up from {_fmt(rsi_prev)} above EMA100 {_fmt(m_now)}",
+                    )
+                if not in_macro_uptrend:
+                    return Signal(
+                        "HOLD",
+                        f"Macro uptrend gate flat: close {_fmt(latest.close)} / EMA26 {_fmt(slow_ema[-1])} vs EMA100 {_fmt(m_now)}",
+                    )
+                return Signal(
+                    "HOLD",
+                    f"Waiting for uptrend dip (RSI < 44 turning up): RSI(14)={_fmt(rsi_now)} (prev {_fmt(rsi_prev)})",
+                )
+            else:
+                if latest.close < m_now * D("0.985") and fast_ema[-1] < m_now:
+                    return Signal(
+                        "SELL",
+                        f"Macro trend exit: close {_fmt(latest.close)} broke below EMA100 {_fmt(m_now)}",
+                    )
+                if rsi_now >= D("70"):
+                    return Signal(
+                        "SELL",
+                        f"Overbought profit exit: RSI(14)={_fmt(rsi_now)} >= 70",
+                    )
+                return Signal(
+                    "HOLD",
+                    f"Holding uptrend pullback: RSI(14)={_fmt(rsi_now)} (exit >= 70)",
+                )
+
+        # Short-history fallback (<105 bars)
         deep_crash = (
             bool(macro_ema)
             and latest.close < macro_ema[-1] * D("0.92")
             and (rsi_now - rsi_prev) < D("2.5")
         )
-        # Avoid stepping in front of a runaway high-ADX downtrend waterfall
-        fast_ema = compute_ema(closes, 12)
-        slow_ema = compute_ema(closes, 26)
         waterfall_downtrend = (
             adx_now is not None
             and adx_now > D("42")
@@ -310,8 +368,6 @@ def evaluate_strategy(
         )
 
         if not has_position:
-            # Require oversold condition AND actual upward turn on a non-red candle
-            # (never blindly catch a falling knife while RSI is still dropping).
             oversold_zone = rsi_prev < D("32") or rsi_now < D("32")
             if (
                 oversold_zone
@@ -332,7 +388,7 @@ def evaluate_strategy(
             if deep_crash:
                 return Signal(
                     "HOLD",
-                    f"Skipping falling knife: RSI(14)={_fmt(rsi_now)} deep below EMA50",
+                    f"Skipping falling knife: RSI(14)={_fmt(rsi_now)} deep below EMA{macro_period}",
                 )
             return Signal(
                 "HOLD",
@@ -356,9 +412,10 @@ def evaluate_strategy(
         high_20 = max(c.high for c in prior_20)
         low_10 = min(c.low for c in prior_10)
         above_macro = True if not macro_ema else (latest.close > macro_ema[-1])
-        trending_regime = True if adx_now is None else adx_now >= D("18")
+        trending_regime = True if (macro_period == 100 or adx_now is None) else adx_now >= D("18")
 
-        # Require real volume expansion when historical candles carry varying volume data
+        # Require volume confirmation on intraday series; on macro 100-bar series allow clean
+        # closed breakouts above the 20-bar channel even when volume splits across multi-hour bars.
         prior_vols = [c.volume for c in prior_20]
         avg_vol = sum(prior_vols, D(0)) / D(len(prior_vols)) if prior_vols else D(0)
         has_real_volume = avg_vol > 0 and len(set(prior_vols)) > 1
@@ -368,14 +425,13 @@ def evaluate_strategy(
         )
         volume_confirmed = (
             not has_real_volume
+            or macro_period == 100
             or vol_ratio >= D("1.25")
             or (vol_ratio >= D("1.05") and breakout_margin_pct >= D("0.60"))
         )
 
         if not has_position:
-            # Require a closed bullish breakout at least 0.15% above the 20-bar high,
-            # above macro trend, with trend strength (ADX) and volume confirmation.
-            breakout_level = high_20 * D("1.0015")
+            breakout_level = high_20 * D("1.002")
             if (
                 latest.close > breakout_level
                 and latest.close >= latest.open
@@ -384,16 +440,16 @@ def evaluate_strategy(
                 and volume_confirmed
             ):
                 vol_note = f", vol {_fmt(vol_ratio)}x" if has_real_volume else ""
-                adx_note = f", ADX {_fmt(adx_now, '0.1')}" if adx_now is not None else ""
+                macro_note = f", >EMA{macro_period}" if macro_period else ""
                 return Signal(
                     "BUY",
-                    f"Confirmed close breakout above 20-bar high {_fmt(high_20)} (close {_fmt(latest.close)}{vol_note}{adx_note})",
+                    f"Confirmed close breakout above 20-bar high {_fmt(high_20)} (close {_fmt(latest.close)}{vol_note}{macro_note})",
                 )
             dist = ((high_20 - live_price) / high_20) * D("100") if high_20 > 0 else D(0)
             if not above_macro and macro_ema:
                 return Signal(
                     "HOLD",
-                    f"Downtrend filter active: close {_fmt(latest.close)} < EMA50 {_fmt(macro_ema[-1])}",
+                    f"Downtrend filter active: close {_fmt(latest.close)} < EMA{macro_period} {_fmt(macro_ema[-1])}",
                 )
             if latest.close > breakout_level and not volume_confirmed:
                 return Signal(
@@ -410,7 +466,7 @@ def evaluate_strategy(
                 f"Watching 20-bar high {_fmt(high_20)} ({_fmt(dist)}% away)",
             )
         else:
-            if latest.close < low_10 * D("0.999"):
+            if latest.close < low_10:
                 return Signal(
                     "SELL",
                     f"Breakdown below 10-bar low {_fmt(low_10)} (close {_fmt(latest.close)})",

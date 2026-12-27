@@ -170,8 +170,8 @@ def main() -> None:
     for bot in default_bots():
         if args.bot and bot.id != args.bot:
             continue
-        if bot.strategy == "buy_hold":
-            bot.timeframe_sec = 3600
+        if bot.strategy == "buy_hold" and bot.timeframe_sec < 3600:
+            bot.timeframe_sec = 21600
         if args.fee is not None:
             bot.fee_rate = args.fee
         candles = get_candles(bot.product, bot.timeframe_sec)

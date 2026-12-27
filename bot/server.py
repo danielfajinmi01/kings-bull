@@ -39,7 +39,7 @@ def _validate_bot_payload(payload: Dict[str, Any]) -> BotState:
     if product not in SUPPORTED_PRODUCTS:
         raise ValueError(f"Unsupported product '{product}'. Allowed: {', '.join(SUPPORTED_PRODUCTS)}")
 
-    timeframe_sec = int(payload.get("timeframe_sec", 900))
+    timeframe_sec = int(payload.get("timeframe_sec", 21600))
     if timeframe_sec not in ALLOWED_GRANULARITIES:
         raise ValueError(f"Unsupported timeframe {timeframe_sec}. Allowed: {ALLOWED_GRANULARITIES}")
 
@@ -53,11 +53,11 @@ def _validate_bot_payload(payload: Dict[str, Any]) -> BotState:
 
     fee_rate = D(str(payload.get("fee_rate", "0.0025")))
     slippage_rate = D(str(payload.get("slippage_rate", "0.0005")))
-    stop_loss_pct = D(str(payload.get("stop_loss_pct", "0.03")))
-    take_profit_pct = D(str(payload.get("take_profit_pct", "0.06")))
-    trailing_stop_pct = D(str(payload.get("trailing_stop_pct", "0.02")))
+    stop_loss_pct = D(str(payload.get("stop_loss_pct", "0.07")))
+    take_profit_pct = D(str(payload.get("take_profit_pct", "0")))
+    trailing_stop_pct = D(str(payload.get("trailing_stop_pct", "0")))
     max_daily_loss_pct = D(str(payload.get("max_daily_loss_pct", "0.05")))
-    cooldown_sec = max(0, int(payload.get("cooldown_sec", 1800)))
+    cooldown_sec = max(0, int(payload.get("cooldown_sec", 43200)))
 
     for label, val in [
         ("fee_rate", fee_rate),

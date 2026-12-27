@@ -340,6 +340,7 @@ class BotEngineTests(unittest.TestCase):
     def test_legacy_default_bots_auto_upgrade_preserving_state(self):
         from bot.engine import upgrade_legacy_default_bot
 
+        # 1. Legacy v1 (5m / 900s) built-in BTC bot upgrades to 6h (21600s / 43200s)
         legacy_btc = BotState(
             id="btc-ema-trend",
             name="BTC Trend Rider",
@@ -354,13 +355,32 @@ class BotEngineTests(unittest.TestCase):
         )
         changed = upgrade_legacy_default_bot(legacy_btc)
         self.assertTrue(changed)
-        self.assertEqual(legacy_btc.timeframe_sec, 3600)
-        self.assertEqual(legacy_btc.cooldown_sec, 3600)
+        self.assertEqual(legacy_btc.timeframe_sec, 21600)
+        self.assertEqual(legacy_btc.cooldown_sec, 43200)
+        self.assertEqual(legacy_btc.trailing_stop_pct, D("0.0"))
         self.assertEqual(legacy_btc.cash, D("7431.46"))
         self.assertEqual(legacy_btc.base_qty, D("0.052834"))
         self.assertEqual(legacy_btc.losses, 3)
 
-        # Custom user bot on 5m must NOT be touched
+        # 2. Legacy v2 (15m / 1800s) built-in ETH bot also upgrades to 6h cleanly
+        legacy_eth = BotState(
+            id="eth-rsi-reversion",
+            name="ETH RSI Sniper",
+            strategy="rsi_reversion",
+            product="ETH-USD",
+            timeframe_sec=900,
+            cooldown_sec=1800,
+            cash=D("10123.48"),
+            wins=4,
+        )
+        self.assertTrue(upgrade_legacy_default_bot(legacy_eth))
+        self.assertEqual(legacy_eth.timeframe_sec, 21600)
+        self.assertEqual(legacy_eth.stop_loss_pct, D("0.06"))
+        self.assertEqual(legacy_eth.take_profit_pct, D("0.15"))
+        self.assertEqual(legacy_eth.cash, D("10123.48"))
+        self.assertEqual(legacy_eth.wins, 4)
+
+        # 3. Custom user bot on 5m must NOT be touched
         custom_5m = BotState(
             id="my-custom-scalper",
             name="Custom",
@@ -553,7 +573,7 @@ class BotEngineTests(unittest.TestCase):
         self.assertIsNotNone(trade_ok)
         self.assertIn("Analog", trade_ok.reason)
 
-        # 4. End-to-end ADX chop filter blocks oscillating range breakout
+        # 4. End-to-end ADX chop filter blocks oscillating range breakout on <105-bar series
         bot_chop = BotState(
             id="chop-trap",
             name="Chop Trap",
@@ -561,7 +581,7 @@ class BotEngineTests(unittest.TestCase):
             product="SOL-USD",
             timeframe_sec=3600,
         )
-        trap_break = trap_candles[:-1] + [
+        short_trap = trap_candles[-65:-1] + [
             Candle(
                 ts=trap_candles[-1].ts,
                 low=D("103.0"),
@@ -572,15 +592,22 @@ class BotEngineTests(unittest.TestCase):
             )
         ]
         bot_chop, chop_blocked = step_bot(
-            bot_chop, make_tick("SOL-USD", "104.8", spread="0.1"), trap_break, now=t0
+            bot_chop, make_tick("SOL-USD", "104.8", spread="0.1"), short_trap, now=t0
         )
         self.assertIsNone(chop_blocked)
         self.assertIn("ADX", bot_chop.last_reason)
 
-        # 5. End-to-end Analog gate blocks BUY even when a strategy emits BUY on a trap pattern
-        from unittest.mock import patch
-        from bot.strategies import Signal
-
+        # 5. End-to-end Analog gate blocks 1h BUY on a repeating bull-trap pattern
+        trap_break = trap_candles[:-1] + [
+            Candle(
+                ts=trap_candles[-1].ts,
+                low=D("103.0"),
+                high=D("105.0"),
+                open=D("103.2"),
+                close=D("104.8"),
+                volume=D("10"),
+            )
+        ]
         bot_trap = BotState(
             id="analog-trap",
             name="Analog Trap",
@@ -588,13 +615,26 @@ class BotEngineTests(unittest.TestCase):
             product="SOL-USD",
             timeframe_sec=3600,
         )
-        with patch("bot.engine.evaluate_strategy", return_value=Signal("BUY", "Mock breakout")):
-            bot_trap, trade_blocked = step_bot(
-                bot_trap, make_tick("SOL-USD", "104.0", spread="0.1"), trap_candles, now=t0
-            )
+        bot_trap, trade_blocked = step_bot(
+            bot_trap, make_tick("SOL-USD", "104.8", spread="0.1"), trap_break, now=t0
+        )
         self.assertIsNone(trade_blocked)
         self.assertEqual(bot_trap.last_signal, "HOLD")
         self.assertIn("Analog filter skipped BUY", bot_trap.last_reason)
+
+        # 6. On macro >=6h timeframes, Analogs run in shadow/telemetry mode (tag reason, do not block)
+        bot_6h = BotState(
+            id="analog-6h-shadow",
+            name="Analog 6h",
+            strategy="donchian_breakout",
+            product="SOL-USD",
+            timeframe_sec=21600,
+        )
+        bot_6h, trade_6h = step_bot(
+            bot_6h, make_tick("SOL-USD", "104.8", spread="0.1"), trap_break, now=t0
+        )
+        self.assertIsNotNone(trade_6h)
+        self.assertIn("Analog", trade_6h.reason)
 
     def test_backtest_respects_btc_leader_and_research_windows(self):
         from bot.backtest import run_backtest

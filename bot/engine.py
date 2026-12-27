@@ -538,7 +538,10 @@ def step_bot(
                     fee_rate=bot.fee_rate,
                     slippage_rate=bot.slippage_rate,
                 )
-                if analog.active and not analog.allow_entry:
+                # On intraday timeframes (<6h), block clearly negative-edge analogs.
+                # On macro swing timeframes (>=6h), log analog telemetry in shadow mode
+                # so a prior 60-day bear window doesn't block the start of a new bull trend.
+                if analog.active and not analog.allow_entry and bot.timeframe_sec < 21600:
                     bot.last_signal = "HOLD"
                     bot.last_reason = f"Analog filter skipped BUY ({analog.summary})"
                     _revalue(bot, tick)
@@ -561,7 +564,7 @@ def step_bot(
 
 
 def default_bots() -> List[BotState]:
-    """Four side-by-side paper bots tuned for 15m/1h swing timeframes above fee drag."""
+    """Four side-by-side paper bots tuned for 6h low-fee macro swing trading."""
     today = _utc_now().strftime("%Y-%m-%d")
     return [
         BotState(
@@ -569,16 +572,16 @@ def default_bots() -> List[BotState]:
             name="BTC Trend Rider",
             strategy="ema_crossover",
             product="BTC-USD",
-            timeframe_sec=3600,
+            timeframe_sec=21600,
             starting_capital=D("10000"),
             allocation_pct=D("0.25"),
             fee_rate=D("0.0025"),
             slippage_rate=D("0.0005"),
-            stop_loss_pct=D("0.035"),
-            take_profit_pct=D("0.09"),
-            trailing_stop_pct=D("0.025"),
+            stop_loss_pct=D("0.07"),
+            take_profit_pct=D("0.0"),
+            trailing_stop_pct=D("0.0"),
             max_daily_loss_pct=D("0.05"),
-            cooldown_sec=3600,
+            cooldown_sec=43200,
             day_start_utc=today,
         ),
         BotState(
@@ -586,16 +589,16 @@ def default_bots() -> List[BotState]:
             name="ETH RSI Sniper",
             strategy="rsi_reversion",
             product="ETH-USD",
-            timeframe_sec=900,
+            timeframe_sec=21600,
             starting_capital=D("10000"),
             allocation_pct=D("0.25"),
             fee_rate=D("0.0025"),
             slippage_rate=D("0.0005"),
-            stop_loss_pct=D("0.03"),
-            take_profit_pct=D("0.05"),
-            trailing_stop_pct=D("0.015"),
+            stop_loss_pct=D("0.06"),
+            take_profit_pct=D("0.15"),
+            trailing_stop_pct=D("0.0"),
             max_daily_loss_pct=D("0.05"),
-            cooldown_sec=1800,
+            cooldown_sec=43200,
             day_start_utc=today,
         ),
         BotState(
@@ -603,16 +606,16 @@ def default_bots() -> List[BotState]:
             name="SOL Breakout Hunter",
             strategy="donchian_breakout",
             product="SOL-USD",
-            timeframe_sec=3600,
+            timeframe_sec=21600,
             starting_capital=D("10000"),
             allocation_pct=D("0.25"),
             fee_rate=D("0.0025"),
             slippage_rate=D("0.0005"),
-            stop_loss_pct=D("0.04"),
-            take_profit_pct=D("0.12"),
-            trailing_stop_pct=D("0.03"),
+            stop_loss_pct=D("0.08"),
+            take_profit_pct=D("0.0"),
+            trailing_stop_pct=D("0.0"),
             max_daily_loss_pct=D("0.05"),
-            cooldown_sec=3600,
+            cooldown_sec=43200,
             day_start_utc=today,
         ),
         BotState(
@@ -620,7 +623,7 @@ def default_bots() -> List[BotState]:
             name="BTC Buy & Hold (Benchmark)",
             strategy="buy_hold",
             product="BTC-USD",
-            timeframe_sec=300,
+            timeframe_sec=21600,
             starting_capital=D("10000"),
             allocation_pct=D("0.25"),
             fee_rate=D("0.0025"),
@@ -641,17 +644,24 @@ _UPGRADABLE_PRESETS = {
     if b.id in ("btc-ema-trend", "eth-rsi-reversion", "sol-donchian-breakout")
 }
 
+_LEGACY_SIGNATURES = {
+    "btc-ema-trend": {(300, 900), (3600, 3600)},
+    "eth-rsi-reversion": {(300, 900), (900, 1800)},
+    "sol-donchian-breakout": {(300, 900), (3600, 3600)},
+}
+
 
 def upgrade_legacy_default_bot(bot: BotState) -> bool:
-    """Non-destructively upgrade legacy 5m built-in active bots to 15m/1h swing presets.
+    """Non-destructively upgrade legacy 5m/15m/1h built-in active bots to 6h macro presets.
 
     Preserves cash, open positions, P&L, and trade history; only updates strategy
-    timeframe and risk parameters when the bot is still on the original 5m/900s defaults.
+    timeframe and risk parameters when the bot is still on a prior built-in preset.
     """
     preset = _UPGRADABLE_PRESETS.get(bot.id)
     if not preset:
         return False
-    if bot.timeframe_sec == 300 and bot.cooldown_sec == 900:
+    sigs = _LEGACY_SIGNATURES.get(bot.id, set())
+    if (bot.timeframe_sec, bot.cooldown_sec) in sigs:
         bot.timeframe_sec = preset.timeframe_sec
         bot.stop_loss_pct = preset.stop_loss_pct
         bot.take_profit_pct = preset.take_profit_pct

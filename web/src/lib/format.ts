@@ -66,7 +66,8 @@ export function formatTimeShort(iso: string): string {
 export function timeframeLabel(sec: number): string {
   if (sec < 60) return `${sec}s`;
   if (sec < 3600) return `${Math.round(sec / 60)}m`;
-  return `${Math.round(sec / 3600)}h`;
+  if (sec < 86400) return `${Math.round(sec / 3600)}h`;
+  return `${Math.round(sec / 86400)}d`;
 }
 
 export function strategyLabel(strategy: string): string {
@@ -74,7 +75,7 @@ export function strategyLabel(strategy: string): string {
     case 'ema_crossover':
       return 'EMA 12/26 Trend';
     case 'rsi_reversion':
-      return 'RSI(14) Mean Reversion';
+      return 'RSI(14) Uptrend Dip';
     case 'donchian_breakout':
       return 'Donchian 20/10 Breakout';
     case 'buy_hold':
