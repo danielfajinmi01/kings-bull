@@ -85,6 +85,9 @@ python3 -m bot.research --days 730
 
 # Monte Carlo bootstrap luck/drawdown test + maker/taker fee & slippage stress test
 python3 -m bot.research --days 730 --monte-carlo --stress-fees
+
+# Offline strategy research lab (vol sizing, 1d+6h filter, Supertrend, BB squeeze)
+python3 -m bot.experiments --days 730
 ```
 
 ---

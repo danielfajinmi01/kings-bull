@@ -950,5 +950,158 @@ class TestResearchMonteCarlo(unittest.TestCase):
         self.assertLess(costs[2], costs[3])
 
 
+class TestSafetyGuards(unittest.TestCase):
+    def test_count_consecutive_losses_and_streak_cooldown(self):
+        from datetime import datetime, timezone
+        from bot.engine import TradeFill, count_consecutive_losses, _execute_sell
+
+        base = [
+            TradeFill(
+                id="1", bot_id="b", bot_name="B", product="BTC-USD", side="sell",
+                qty=D("1"), quote_amount=D("100"), price=D("100"), mid_price=D("100"),
+                fee=D("0"), slippage=D("0"), realized_pnl=D("15"), reason="win",
+                executed_at="2026-01-01T00:00:00+00:00",
+            ),
+            TradeFill(
+                id="2", bot_id="b", bot_name="B", product="BTC-USD", side="sell",
+                qty=D("1"), quote_amount=D("100"), price=D("100"), mid_price=D("100"),
+                fee=D("0"), slippage=D("0"), realized_pnl=D("-10"), reason="loss1",
+                executed_at="2026-01-02T00:00:00+00:00",
+            ),
+            TradeFill(
+                id="3", bot_id="b", bot_name="B", product="BTC-USD", side="sell",
+                qty=D("1"), quote_amount=D("100"), price=D("100"), mid_price=D("100"),
+                fee=D("0"), slippage=D("0"), realized_pnl=D("-12"), reason="loss2",
+                executed_at="2026-01-03T00:00:00+00:00",
+            ),
+            # Other bot win must not reset bot "b" streak
+            TradeFill(
+                id="4", bot_id="other", bot_name="O", product="ETH-USD", side="sell",
+                qty=D("1"), quote_amount=D("100"), price=D("100"), mid_price=D("100"),
+                fee=D("0"), slippage=D("0"), realized_pnl=D("50"), reason="win",
+                executed_at="2026-01-04T00:00:00+00:00",
+            ),
+        ]
+        self.assertEqual(count_consecutive_losses(base, "b"), 2)
+        self.assertEqual(count_consecutive_losses(base, "other"), 0)
+
+        now = datetime(2026, 1, 5, 0, 0, tzinfo=timezone.utc)
+        bot = BotState(
+            id="b", name="B", strategy="ema_crossover", product="BTC-USD",
+            timeframe_sec=21600, cooldown_sec=43200,
+            cash=D("7500"), base_qty=D("0.05"), avg_entry_price=D("50000"),
+        )
+        tick = Tick(
+            product="BTC-USD", price=D("47000"), bid=D("47000"), ask=D("47000"),
+            open_24h=None, change_24h_pct=None, volume_24h=None,
+            updated_at=now.isoformat(),
+        )
+        fill = _execute_sell(
+            bot, tick, "Stop-loss hit", now, set_cooldown=True, recent_loss_streak=2
+        )
+        self.assertIsNotNone(fill)
+        self.assertIn("Streak guard: 3 losses in a row", fill.reason)
+        # 2x 12h cooldown = 24h pause
+        self.assertEqual(bot.cooldown_until, "2026-01-06T00:00:00+00:00")
+
+    def test_portfolio_drawdown_guard_pauses_running_bots_only(self):
+        from datetime import datetime, timezone
+        from pathlib import Path
+        import tempfile
+        import time
+        from bot.alerts import TelegramNotifier
+        from bot.server import BotRunner
+        from bot.storage import PaperStore, SupabaseSync
+
+        sent = []
+        notifier = TelegramNotifier(sender=lambda text: (sent.append(text), True)[1])
+
+        class StaticFeed:
+            def __init__(self, prices):
+                self.prices = prices
+
+            def fetch_tick(self, product: str):
+                px = D(self.prices.get(product, "100"))
+                return Tick(
+                    product=product, price=px, bid=px, ask=px,
+                    open_24h=None, change_24h_pct=None, volume_24h=None,
+                    updated_at=datetime.now(timezone.utc).isoformat(),
+                )
+
+            def fetch_closed_candles(self, product: str, granularity: int = 21600, limit: int = 250):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = PaperStore(db_path=Path(tmp) / "p.db", supabase=SupabaseSync("", ""))
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            b1 = BotState(
+                id="b1", name="Active BTC", strategy="ema_crossover", product="BTC-USD",
+                timeframe_sec=21600, starting_capital=D("10000"), cash=D("5000"),
+                base_qty=D("0.1"), avg_entry_price=D("50000"), equity=D("10000"),
+                peak_equity=D("10000"), day_start_utc=today, day_start_equity=D("10000"),
+                max_daily_loss_pct=D("0.50"),
+            )
+            b2 = BotState(
+                id="b2", name="Paused ETH", strategy="rsi_reversion", product="ETH-USD",
+                timeframe_sec=21600, starting_capital=D("10000"), cash=D("10000"),
+                status="paused", equity=D("10000"), peak_equity=D("10000"),
+                day_start_utc=today, day_start_equity=D("10000"),
+            )
+            store.save_bot(b1)
+            store.save_bot(b2)
+            # BTC crashes from 50k -> 25k: active b1 equity drops ~2500 on 20k combined = -12.5% >= 10%
+            runner = BotRunner(
+                store=store,
+                feed=StaticFeed({"BTC-USD": "25000", "ETH-USD": "1500", "SOL-USD": "60"}),
+                notifier=notifier,
+                portfolio_max_dd_pct=D("0.10"),
+            )
+            res = runner.run_once()
+            self.assertEqual(res["trades_fired"], 1)
+            updated_b1 = store.get_bot("b1")
+            updated_b2 = store.get_bot("b2")
+            self.assertEqual(updated_b1.status, "circuit_breaker")
+            self.assertIn("Portfolio drawdown guard", updated_b1.last_reason)
+            self.assertEqual(updated_b1.base_qty, D("0"))
+            # Manually paused bot must stay paused
+            self.assertEqual(updated_b2.status, "paused")
+            for _ in range(20):
+                if sent:
+                    break
+                time.sleep(0.02)
+            store.close()
+        self.assertTrue(any("Portfolio drawdown guard" in m for m in sent))
+
+
+class TestExperiments(unittest.TestCase):
+    def test_experiment_indicators_produce_valid_outputs(self):
+        from bot.experiments import (
+            FloatBar,
+            bollinger_squeeze_signals,
+            resample_daily_ema_bull,
+            supertrend_direction,
+        )
+
+        bars = []
+        base_ts = 1700000000
+        for i in range(180):
+            px = 100.0 + i * 0.4
+            bars.append(FloatBar(base_ts + i * 21600, px * 0.99, px * 1.01, px, px, 100.0))
+
+        daily = resample_daily_ema_bull(bars, period=20)
+        self.assertEqual(len(daily), len(bars))
+        self.assertFalse(daily[0])
+        self.assertTrue(daily[-1])
+
+        st = supertrend_direction(bars, period=10, mult=3.0)
+        self.assertEqual(len(st), len(bars))
+        self.assertTrue(all(d in (-1, 1) for d in st))
+        self.assertEqual(st[-1], 1)
+
+        buys, exits = bollinger_squeeze_signals(bars)
+        self.assertEqual(len(buys), len(bars))
+        self.assertEqual(len(exits), len(bars))
+
+
 if __name__ == "__main__":
     unittest.main()

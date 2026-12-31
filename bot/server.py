@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import uuid
 
 from .alerts import TelegramNotifier
-from .engine import BotState, step_bot
+from .engine import BotState, _execute_sell, _revalue, count_consecutive_losses, step_bot
 from .market import ALLOWED_GRANULARITIES, CoinbaseFeed, SUPPORTED_PRODUCTS, Tick
 from .storage import PaperStore, SupabaseSync, load_dotenv
 from .strategies import STRATEGY_META
@@ -106,16 +106,19 @@ class BotRunner:
         poll_seconds: int = 10,
         snapshot_seconds: int = 60,
         notifier: Optional[TelegramNotifier] = None,
+        portfolio_max_dd_pct: D = D("0.10"),
     ):
         self.store = store
         self.feed = feed
         self.notifier = notifier if notifier is not None else TelegramNotifier()
+        self.portfolio_max_dd_pct = max(D("0"), portfolio_max_dd_pct)
         self.poll_seconds = max(3, poll_seconds)
         self.snapshot_seconds = max(15, snapshot_seconds)
         self._cycle_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._last_snapshot_ts: Dict[str, float] = {}
+        self._portfolio_peak_equity = D("0")
         self._consecutive_errors = 0
         self.last_cycle_at: Optional[str] = None
         self.last_cycle_error: Optional[str] = None
@@ -172,6 +175,80 @@ class BotRunner:
             except Exception as exc:
                 self.store.supabase.mark_command(cmd_id, "error", str(exc))
 
+    def _check_portfolio_guard(
+        self,
+        bots: List[BotState],
+        ticks: Dict[str, Tick],
+        recent_trades: List[Dict[str, Any]],
+        now_mono: float,
+    ) -> int:
+        """Pause all running active bots if combined equity drops >= portfolio_max_dd_pct."""
+        if self.portfolio_max_dd_pct <= 0:
+            return 0
+        active = [b for b in bots if b.strategy != "buy_hold"]
+        running = [b for b in active if b.status == "running"]
+        if not active or not running:
+            return 0
+        if not all(b.product in ticks for b in active):
+            return 0
+
+        combined_equity = D("0")
+        combined_start = D("0")
+        combined_bot_peaks = D("0")
+        for b in active:
+            _revalue(b, ticks[b.product])
+            combined_equity += b.equity
+            combined_start += b.starting_capital
+            combined_bot_peaks += b.peak_equity
+
+        self._portfolio_peak_equity = max(
+            self._portfolio_peak_equity, combined_start, combined_bot_peaks, combined_equity
+        )
+        if self._portfolio_peak_equity <= 0:
+            return 0
+
+        dd = (self._portfolio_peak_equity - combined_equity) / self._portfolio_peak_equity
+        if dd < self.portfolio_max_dd_pct:
+            return 0
+
+        now_dt = datetime.now(timezone.utc)
+        reason = (
+            f"Portfolio drawdown guard (-{(dd * D(100)).quantize(D('0.01'))}% "
+            f">= -{(self.portfolio_max_dd_pct * D(100)).quantize(D('0.01'))}% limit)"
+        )
+        trades_fired = 0
+        for b in running:
+            tick = ticks[b.product]
+            trade = None
+            if b.base_qty > 0:
+                streak = count_consecutive_losses(recent_trades, b.id)
+                trade = _execute_sell(
+                    b,
+                    tick,
+                    reason,
+                    now_dt,
+                    set_cooldown=True,
+                    recent_loss_streak=streak,
+                )
+            b.status = "circuit_breaker"
+            b.last_signal = "PAUSED"
+            b.last_reason = reason
+            _revalue(b, tick)
+            b.updated_at = now_dt.isoformat()
+            self.store.save_bot(b)
+            if trade is not None:
+                self.store.save_trade(trade)
+                self.store.save_snapshot(b)
+                self._last_snapshot_ts[b.id] = now_mono
+                trades_fired += 1
+                self.notifier.notify_trade(b, trade)
+            self.notifier.notify_circuit_breaker(b)
+        self.notifier.notify_error(
+            "portfolio_guard",
+            f"All running active bots paused: {reason}",
+        )
+        return trades_fired
+
     def run_once(self) -> Dict[str, Any]:
         with self._cycle_lock:
             if not self.store.list_bots():
@@ -193,8 +270,11 @@ class BotRunner:
                     errors.append(f"{product}: {exc}")
 
             candle_cache: Dict[Tuple[str, int], List[Any]] = {}
+            recent_trades = self.store.list_trades(limit=120)
             trades_fired = 0
             now_mono = time.monotonic()
+
+            trades_fired += self._check_portfolio_guard(bots, ticks, recent_trades, now_mono)
 
             for bot in bots:
                 tick = ticks.get(bot.product)
@@ -228,8 +308,13 @@ class BotRunner:
                         btc_candles = candle_cache[btc_key]
 
                 prev_status = bot.status
+                loss_streak = count_consecutive_losses(recent_trades, bot.id)
                 updated_bot, trade = step_bot(
-                    bot, tick, candles, btc_candles=btc_candles
+                    bot,
+                    tick,
+                    candles,
+                    btc_candles=btc_candles,
+                    recent_loss_streak=loss_streak,
                 )
                 self.store.save_bot(updated_bot)
 
@@ -239,6 +324,7 @@ class BotRunner:
                     self.store.save_snapshot(updated_bot)
                     self._last_snapshot_ts[updated_bot.id] = now_mono
                     trades_fired += 1
+                    recent_trades.insert(0, trade.to_record())
                     self.notifier.notify_trade(updated_bot, trade)
                     print(
                         f"[trade] {trade.side.upper()} {trade.product} | {trade.bot_name} "
@@ -315,6 +401,7 @@ class BotRunner:
                 "telegram_enabled": self.notifier.enabled,
                 "telegram_last_sent_at": self.notifier.last_sent_at,
                 "telegram_last_error": self.notifier.last_error,
+                "portfolio_max_dd_pct": str(self.portfolio_max_dd_pct),
                 "supported_products": list(SUPPORTED_PRODUCTS),
                 "strategies": STRATEGY_META,
             },
@@ -469,6 +556,11 @@ def main() -> None:
         bot_token=os.environ.get("TELEGRAM_BOT_TOKEN", ""),
         chat_id=os.environ.get("TELEGRAM_CHAT_ID", ""),
     )
+    portfolio_dd_raw = (os.environ.get("BOT_PORTFOLIO_MAX_DD_PCT") or "0.10").strip()
+    try:
+        portfolio_max_dd_pct = D(portfolio_dd_raw)
+    except Exception:
+        portfolio_max_dd_pct = D("0.10")
     store = PaperStore(db_path=db_path, supabase=supabase)
     feed = CoinbaseFeed()
     runner = BotRunner(
@@ -477,6 +569,7 @@ def main() -> None:
         poll_seconds=args.poll,
         snapshot_seconds=args.snapshot,
         notifier=notifier,
+        portfolio_max_dd_pct=portfolio_max_dd_pct,
     )
 
     if args.once:

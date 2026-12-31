@@ -70,8 +70,19 @@ export function TradingFlow({ bots, engineLive }: Props) {
           </div>
           <div className="flow-body">
             {openBots.length > 0
-              ? `Guarding ${openBots.map((b) => b.product.replace('-USD', '')).join(', ')} with automatic Stop-Loss & Take-Profit.`
-              : 'When a bot buys, it invests only its set % slice and immediately sets a Stop-Loss & Target.'}
+              ? (() => {
+                  const coins = openBots.map((b) => b.product.replace('-USD', '')).join(', ');
+                  const hasFixedTp = openBots.some((b) => b.take_profit_pct > 0);
+                  const hasSignalExit = openBots.some((b) => b.take_profit_pct <= 0);
+                  const exitText =
+                    hasFixedTp && hasSignalExit
+                      ? 'Stop-Loss & TP/Signal exits'
+                      : hasFixedTp
+                        ? 'Stop-Loss & Take-Profit'
+                        : 'Stop-Loss & Trend/Channel exit';
+                  return `Guarding ${coins} with automatic ${exitText}.`;
+                })()
+              : 'When a bot buys, it uses its set % slice and sets a Stop-Loss plus a Target or Trend exit.'}
           </div>
         </div>
 

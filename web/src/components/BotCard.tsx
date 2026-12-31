@@ -17,12 +17,52 @@ interface Props {
   onRequireAuth: () => void;
 }
 
+function detectRegime(bot: Bot): { label: string; cls: string } | null {
+  if (bot.strategy === 'buy_hold' || bot.status !== 'running') return null;
+  const sig = (bot.last_signal || '').toUpperCase();
+  const reason = (bot.last_reason || '').toLowerCase();
+  if (sig === 'COOLDOWN' || reason.includes('cooldown') || reason.includes('streak guard')) {
+    return { label: 'Cooldown', cls: 'regime-chop' };
+  }
+  if (
+    reason.includes('downtrend') ||
+    reason.includes('below macro') ||
+    reason.includes('below ema100') ||
+    reason.includes('falling knife') ||
+    reason.includes('btc leader below')
+  ) {
+    return { label: 'Downtrend', cls: 'regime-bear' };
+  }
+  if (
+    reason.includes('chop') ||
+    reason.includes('sideways') ||
+    reason.includes('weak trend') ||
+    reason.includes('low vol') ||
+    reason.includes('adx') && reason.includes('<')
+  ) {
+    return { label: 'Choppy', cls: 'regime-chop' };
+  }
+  if (
+    reason.includes('riding trend') ||
+    reason.includes('confirmed uptrend') ||
+    reason.includes('uptrend dip') ||
+    reason.includes('above ema100') ||
+    reason.includes('breakout')
+  ) {
+    return { label: 'Uptrend', cls: 'regime-bull' };
+  }
+  return { label: 'Scanning', cls: 'regime-neutral' };
+}
+
 export function BotCard({ bot, busy, canControl, onAction, onRequireAuth }: Props) {
   const isBench = bot.strategy === 'buy_hold';
   const hasPos = bot.base_qty > 0;
   const pnlPos = bot.net_pnl >= 0;
   const inTradeValue = Math.max(0, bot.equity - bot.cash);
   const coinSymbol = bot.product.split('-')[0] || bot.product;
+  const regime = detectRegime(bot);
+  const tradeBudget = bot.starting_capital * bot.allocation_pct;
+  const roiOnBudget = tradeBudget > 0 ? (bot.net_pnl / tradeBudget) * 100 : 0;
 
   const stopPrice =
     hasPos && bot.stop_loss_pct > 0 ? bot.avg_entry_price * (1 - bot.stop_loss_pct) : null;
@@ -51,6 +91,7 @@ export function BotCard({ bot, busy, canControl, onAction, onRequireAuth }: Prop
             <span className="tag" style={{ color: '#f0b90b' }}>{bot.product}</span>
             <span className="tag">{strategyLabel(bot.strategy)}</span>
             {!isBench && <span className="tag">{timeframeLabel(bot.timeframe_sec)}</span>}
+            {regime && <span className={`tag ${regime.cls}`}>{regime.label}</span>}
           </div>
         </div>
         <span className={`tag ${bot.status}`}>
@@ -75,6 +116,11 @@ export function BotCard({ bot, busy, canControl, onAction, onRequireAuth }: Prop
           <div className="muted mono" style={{ fontSize: '0.72rem' }}>
             Total: {formatUsd(bot.equity)}
           </div>
+          {!isBench && bot.allocation_pct < 0.995 && (
+            <div className="muted mono" style={{ fontSize: '0.68rem' }}>
+              {formatPct(roiOnBudget)} on {formatUsd(tradeBudget)} slice
+            </div>
+          )}
         </div>
       </div>
 

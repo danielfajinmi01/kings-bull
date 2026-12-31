@@ -304,6 +304,33 @@ def _execute_buy(
     )
 
 
+def count_consecutive_losses(
+    trades: List[Any], bot_id: Optional[str] = None
+) -> int:
+    """Count trailing consecutive losing closed SELL trades for a bot."""
+    sells = []
+    for t in trades:
+        side = t.side if hasattr(t, "side") else t.get("side")
+        if str(side or "").lower() != "sell":
+            continue
+        t_bot = t.bot_id if hasattr(t, "bot_id") else t.get("bot_id")
+        if bot_id is not None and t_bot != bot_id:
+            continue
+        pnl_raw = t.realized_pnl if hasattr(t, "realized_pnl") else t.get("realized_pnl")
+        if pnl_raw is None:
+            continue
+        ts_raw = t.executed_at if hasattr(t, "executed_at") else t.get("executed_at")
+        sells.append((str(ts_raw or ""), _d(pnl_raw)))
+    sells.sort(key=lambda item: item[0], reverse=True)
+    streak = 0
+    for _ts, pnl in sells:
+        if pnl <= 0:
+            streak += 1
+        else:
+            break
+    return streak
+
+
 def _execute_sell(
     bot: BotState,
     tick: Tick,
@@ -311,6 +338,8 @@ def _execute_sell(
     now: datetime,
     set_cooldown: bool = False,
     cooldown_override_sec: Optional[int] = None,
+    recent_loss_streak: int = 0,
+    streak_guard_losses: int = 3,
 ) -> Optional[TradeFill]:
     if bot.base_qty <= 0:
         return None
@@ -343,6 +372,19 @@ def _execute_sell(
         if cooldown_override_sec is not None
         else (bot.cooldown_sec if set_cooldown else 0)
     )
+    if (
+        realized_pnl <= 0
+        and bot.strategy != "buy_hold"
+        and bot.cooldown_sec > 0
+        and streak_guard_losses > 0
+        and (recent_loss_streak + 1) >= streak_guard_losses
+    ):
+        streak = recent_loss_streak + 1
+        streak_cd = max(cd_sec, bot.cooldown_sec * 2, 86400)
+        if streak_cd > cd_sec:
+            cd_sec = streak_cd
+            hours = cd_sec // 3600
+            reason = f"{reason} | Streak guard: {streak} losses in a row (paused {hours}h)"
     if cd_sec > 0:
         bot.cooldown_until = (now + timedelta(seconds=cd_sec)).isoformat()
 
@@ -404,6 +446,7 @@ def step_bot(
     candles: List[Candle],
     now: Optional[datetime] = None,
     btc_candles: Optional[List[Candle]] = None,
+    recent_loss_streak: int = 0,
 ) -> Tuple[BotState, Optional[TradeFill]]:
     """Advance a single paper bot by one live tick; returns (updated_bot, optional_trade)."""
     ts = _utc_now(now)
@@ -443,7 +486,14 @@ def step_bot(
                 f">= -{(bot.max_daily_loss_pct * D(100)).quantize(D('0.01'))}% limit)"
             )
             if bot.base_qty > 0:
-                trade = _execute_sell(bot, tick, reason, ts, set_cooldown=True)
+                trade = _execute_sell(
+                    bot,
+                    tick,
+                    reason,
+                    ts,
+                    set_cooldown=True,
+                    recent_loss_streak=recent_loss_streak,
+                )
             bot.status = "circuit_breaker"
             bot.last_signal = "PAUSED"
             bot.last_reason = reason
@@ -472,7 +522,13 @@ def step_bot(
             )
             sl_cd = max(bot.cooldown_sec, post_exit_cooldown) if bot.cooldown_sec > 0 else 0
             trade = _execute_sell(
-                bot, tick, reason, ts, set_cooldown=True, cooldown_override_sec=sl_cd
+                bot,
+                tick,
+                reason,
+                ts,
+                set_cooldown=True,
+                cooldown_override_sec=sl_cd,
+                recent_loss_streak=recent_loss_streak,
             )
             _revalue(bot, tick)
             bot.updated_at = ts.isoformat()
@@ -484,7 +540,12 @@ def step_bot(
                 f">= {tp_price.quantize(D('0.01'))} (+{(eff_tp * D(100)).quantize(D('0.1'))}%)"
             )
             trade = _execute_sell(
-                bot, tick, reason, ts, cooldown_override_sec=post_exit_cooldown
+                bot,
+                tick,
+                reason,
+                ts,
+                cooldown_override_sec=post_exit_cooldown,
+                recent_loss_streak=recent_loss_streak,
             )
             _revalue(bot, tick)
             bot.updated_at = ts.isoformat()
@@ -505,7 +566,12 @@ def step_bot(
                         f"<= {trail_floor.quantize(D('0.01'))} from peak {bot.highest_since_entry.quantize(D('0.01'))}"
                     )
                     trade = _execute_sell(
-                        bot, tick, reason, ts, cooldown_override_sec=post_exit_cooldown
+                        bot,
+                        tick,
+                        reason,
+                        ts,
+                        cooldown_override_sec=post_exit_cooldown,
+                        recent_loss_streak=recent_loss_streak,
                     )
                     _revalue(bot, tick)
                     bot.updated_at = ts.isoformat()
@@ -552,7 +618,12 @@ def step_bot(
             trade = _execute_buy(bot, tick, buy_reason, ts)
     elif sig.action == "SELL" and bot.base_qty > 0:
         trade = _execute_sell(
-            bot, tick, sig.reason, ts, cooldown_override_sec=post_exit_cooldown
+            bot,
+            tick,
+            sig.reason,
+            ts,
+            cooldown_override_sec=post_exit_cooldown,
+            recent_loss_streak=recent_loss_streak,
         )
     else:
         bot.last_signal = sig.action

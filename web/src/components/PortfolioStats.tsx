@@ -42,6 +42,13 @@ export function PortfolioStats({ bots, trades, selectedBotId, onSelectBot }: Pro
 
   const cashPct = totalEquity > 0 ? Math.min(100, (availableCash / totalEquity) * 100) : 100;
   const tradePct = Math.max(0, 100 - cashPct);
+  const maxWorkingCapital = scopedBots.reduce(
+    (acc, b) => acc + b.starting_capital * b.allocation_pct,
+    0
+  );
+  const maxAllocPct = totalStart > 0 ? (maxWorkingCapital / totalStart) * 100 : 0;
+  const returnOnBudgetPct =
+    maxWorkingCapital > 0 ? (totalProfit / maxWorkingCapital) * 100 : 0;
 
   const profitPositive = totalProfit >= 0;
   const scopeLabel =
@@ -109,6 +116,11 @@ export function PortfolioStats({ bots, trades, selectedBotId, onSelectBot }: Pro
               </span>
             )}
           </div>
+          {maxWorkingCapital > 0 && maxAllocPct < 99.5 && (
+            <div className="muted mono" style={{ fontSize: '0.72rem', marginTop: 2 }}>
+              {formatPct(returnOnBudgetPct)} on {formatUsd(maxWorkingCapital)} max active slice
+            </div>
+          )}
         </div>
       </div>
 
@@ -139,8 +151,8 @@ export function PortfolioStats({ bots, trades, selectedBotId, onSelectBot }: Pro
           <div className="bucket-val mono">{formatUsd(inActiveTrades)}</div>
           <div className="bucket-desc">
             {openCount > 0
-              ? `Live value of crypto currently held across ${openCount} open position${openCount > 1 ? 's' : ''}.`
-              : 'No coins held right now — 100% of your funds are safely in cash.'}
+              ? `Across ${openCount} open position${openCount > 1 ? 's' : ''}. Max slice allowed: ${formatUsd(maxWorkingCapital)} (${maxAllocPct.toFixed(0)}%).`
+              : `No coins held right now. Max slice allowed: ${formatUsd(maxWorkingCapital)} (${maxAllocPct.toFixed(0)}%).`}
           </div>
         </div>
 

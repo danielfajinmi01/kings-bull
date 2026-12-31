@@ -1078,6 +1078,30 @@ tr:hover td {
   background: rgba(14, 203, 129, 0.08);
 }
 
+.regime-bull {
+  color: var(--green);
+  border-color: rgba(14, 203, 129, 0.35);
+  background: var(--green-soft);
+}
+
+.regime-bear {
+  color: var(--red);
+  border-color: rgba(246, 70, 93, 0.35);
+  background: var(--red-soft);
+}
+
+.regime-chop {
+  color: var(--gold);
+  border-color: rgba(240, 185, 11, 0.35);
+  background: var(--gold-soft);
+}
+
+.regime-neutral {
+  color: var(--text-muted);
+  border-color: var(--border);
+  background: var(--bg-soft);
+}
+
 .footer-note {
   text-align: center;
   font-size: 0.74rem;

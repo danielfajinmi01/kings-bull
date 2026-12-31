@@ -126,6 +126,7 @@ def run_backtest(
         bot.reset(now=first_ts)
     trades: List[TradeFill] = []
     bars = 0
+    loss_streak = 0
 
     btc_ptr = 0
     btc_len = len(btc_candles) if btc_candles else 0
@@ -146,10 +147,17 @@ def run_backtest(
         open_ts = datetime.fromtimestamp(bar.ts, tz=timezone.utc)
         open_tick = _make_bar_tick(bot.product, bar.open, spread_bps, open_ts)
         bot, fill = step_bot(
-            bot, open_tick, history, now=open_ts, btc_candles=btc_history
+            bot,
+            open_tick,
+            history,
+            now=open_ts,
+            btc_candles=btc_history,
+            recent_loss_streak=loss_streak,
         )
         if fill is not None:
             trades.append(fill)
+            if fill.side == "sell" and fill.realized_pnl is not None:
+                loss_streak = loss_streak + 1 if fill.realized_pnl <= 0 else 0
 
         # If holding a position (either carried in or just opened on bar.open),
         # check intrabar low -> high -> close conservatively so stop-losses fire first.
@@ -158,10 +166,17 @@ def run_backtest(
                 tick_ts = datetime.fromtimestamp(bar.ts + step_idx, tz=timezone.utc)
                 tick = _make_bar_tick(bot.product, px, spread_bps, tick_ts)
                 bot, fill = step_bot(
-                    bot, tick, history, now=tick_ts, btc_candles=btc_history
+                    bot,
+                    tick,
+                    history,
+                    now=tick_ts,
+                    btc_candles=btc_history,
+                    recent_loss_streak=loss_streak,
                 )
                 if fill is not None:
                     trades.append(fill)
+                    if fill.side == "sell" and fill.realized_pnl is not None:
+                        loss_streak = loss_streak + 1 if fill.realized_pnl <= 0 else 0
                 if bot.base_qty == 0:
                     break
 
